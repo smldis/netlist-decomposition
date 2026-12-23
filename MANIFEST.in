@@ -1,0 +1,3 @@
+# Local evaluation is never part of the published source distribution.
+prune evaluation
+global-exclude *.ovnote

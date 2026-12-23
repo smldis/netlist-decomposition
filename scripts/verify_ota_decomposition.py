@@ -81,12 +81,12 @@ def main() -> int:
         "XM3 and XM8 are voltage biases; XM4, XM5, XM7 are current biases",
         {t.members for t in of_kind("voltage_bias")}
         == {frozenset({"XM3"}), frozenset({"XM8"})}
-        and {t.members for t in of_kind("current_bias")}
+        and {t.members for t in of_kind("current_mirror_branch")}
         == {frozenset({"XM4"}), frozenset({"XM5"}), frozenset({"XM7"})},
     )
     pairs = {
-        (tag.devices_for("voltage_bias"), tag.devices_for("current_bias"))
-        for tag in of_kind("current_mirror")
+        (tag.devices_for("voltage_bias"), tag.devices_for("current_mirror_branch"))
+        for tag in of_kind("current_mirror_block")
     }
     check(
         "pairwise mirrors: XM3/XM4, and XM8 shared by XM5 and XM7",

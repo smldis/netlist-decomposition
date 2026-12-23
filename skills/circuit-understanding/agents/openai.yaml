@@ -1,0 +1,3 @@
+interface:
+  display_name: "Circuit Understanding"
+  short_description: "Explain analog circuits from supplied connectivity and findings"

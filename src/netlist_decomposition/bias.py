@@ -1,4 +1,10 @@
-"""HL2 voltage/current bias and current mirror recognition.
+"""HL2 reference, current-mirror branch and current-mirror block recognition.
+
+The paper's current-bias output is named ``current_mirror_branch`` and its
+current-mirror output ``current_mirror_block``. These remain structural
+predicates; ``mirror_bias`` separately qualifies the reference's polarization
+context. In particular, the branch predicate permits different source nets,
+while the block predicate below requires identical source nets.
 
 Implements Algorithm 1 of Abel et al. (2021) on top of the transistor-stack
 tags: voltage bias and current bias (approximating Eq. 10 and 11 exactly the
@@ -25,6 +31,11 @@ add-only rule.  Following the paper:
 Additionally, a voltage bias and a current bias pairing must not share a
 device; the paper treats them as distinct blocks and a shared transistor
 would double-assign within one mirror.
+
+``resolve_mirror_candidates`` separately exposes the same mirror connectivity
+when strict bias recognition does not support it, for example when the output
+drives another same-polarity gate. This extension does not alter Algorithm 1
+biases or the paper's ``current_mirror_block`` tags.
 """
 
 from __future__ import annotations
@@ -45,7 +56,7 @@ _RULE = "HL2 bias resolution (Alg. 1)"
 _DOPING_TYPE = {"n": "nmos", "p": "pmos"}
 
 #: Block kinds subject to Eq. 19 irrelevant-containment pruning.
-PRUNED_KINDS = frozenset({"voltage_bias", "current_bias", "current_mirror"})
+PRUNED_KINDS = frozenset({"voltage_bias", "current_mirror_branch", "current_mirror_block"})
 
 
 @dataclass(frozen=True)
@@ -124,7 +135,7 @@ def _is_current_mirror(vb: _Stack, cb: _Stack) -> bool:
 
 
 def resolve_bias_blocks(graph: CircuitGraph, blocks: BlockIndex) -> None:
-    """Add voltage_bias, current_bias, and current_mirror tags to ``blocks``."""
+    """Add voltage_bias, current_mirror_branch, and current_mirror_block tags to ``blocks``."""
 
     stacks = _stack_views(graph, blocks)
 
@@ -173,7 +184,7 @@ def resolve_bias_blocks(graph: CircuitGraph, blocks: BlockIndex) -> None:
         for stack in vb.values():
             blocks.add(_bias_candidate("voltage_bias", stack), rule=_RULE)
         for stack in cb.values():
-            blocks.add(_bias_candidate("current_bias", stack), rule=_RULE)
+            blocks.add(_bias_candidate("current_mirror_branch", stack), rule=_RULE)
 
         for vb_stack in vb.values():
             for cb_stack in cb.values():
@@ -186,11 +197,11 @@ def resolve_bias_blocks(graph: CircuitGraph, blocks: BlockIndex) -> None:
                 )
                 blocks.add(
                     BlockCandidate(
-                        kind="current_mirror",
+                        kind="current_mirror_block",
                         members=vb_stack.members | cb_stack.members,
                         roles=(
                             ("voltage_bias", vb_stack.names),
-                            ("current_bias", cb_stack.names),
+                            ("current_mirror_branch", cb_stack.names),
                         ),
                         nets=(
                             ("common_source", vb_stack.source),
@@ -222,6 +233,73 @@ def maximal(tags: Sequence[BlockTag]) -> tuple[BlockTag, ...]:
         for tag in tags
         if not any(tag.members < other.members for other in tags)
     )
+
+
+def resolve_mirror_candidates(graph: CircuitGraph, blocks: BlockIndex) -> None:
+    """Expose mirror geometry after the strict biases and mirrors are pruned.
+
+    Ordered source-to-drain branch roles retain the Eq. 12 connection evidence,
+    but do not assert that either branch is a recognized voltage/current bias.
+    Operating state and current transfer remain unresolved. A same-polarity
+    gate on the output is allowed here, unlike Algorithm 1's bias predicate.
+    Its complete control coverage is retained: every output-branch gate must
+    be supplied by a reference-branch gate or drain. Eq. 12's gate-prefix
+    check alone would also admit a tail stack plus an independent input MOS.
+
+    The projection omits candidates contained in a stronger current mirror and
+    strict member subsets of another candidate. Equal-member interpretations
+    with distinct ordered roles remain visible. This is member-set containment,
+    not proof that two interpretations have identical electrical meaning.
+    """
+
+    stacks = _stack_views(graph, blocks)
+    stronger = blocks.of_kind("current_mirror_block")
+    candidates = []
+    for voltage_branch in stacks:
+        for current_branch in stacks:
+            if (
+                voltage_branch.doping != current_branch.doping
+                or not _is_current_mirror(voltage_branch, current_branch)
+                or not (
+                    current_branch.gate_set
+                    <= voltage_branch.gate_set | {voltage_branch.drain}
+                )
+            ):
+                continue
+            members = voltage_branch.members | current_branch.members
+            if any(members <= tag.members for tag in stronger):
+                continue
+            candidates.append(
+                BlockCandidate(
+                    kind="current_mirror_block_candidate",
+                    members=members,
+                    roles=(
+                        ("voltage_branch", voltage_branch.names),
+                        ("current_branch", current_branch.names),
+                    ),
+                    nets=(
+                        ("common_source", voltage_branch.source),
+                        ("bias", voltage_branch.drain),
+                        ("output", current_branch.drain),
+                    ),
+                    properties=(
+                        ("recognition", "connectivity_only"),
+                        ("operation", "unresolved"),
+                        ("mos_type", _DOPING_TYPE[voltage_branch.doping]),
+                        ("vb_length", str(len(voltage_branch.names))),
+                        ("cb_length", str(len(current_branch.names))),
+                        (
+                            "variant",
+                            "scm"
+                            if len(voltage_branch.names) == len(current_branch.names) == 1
+                            else "unclassified",
+                        ),
+                    ),
+                )
+            )
+    for candidate in candidates:
+        if not any(candidate.members < other.members for other in candidates):
+            blocks.add(candidate, rule="Mirror connectivity extension")
 
 
 def prune_irrelevant(blocks: BlockIndex) -> None:

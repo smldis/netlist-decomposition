@@ -1,0 +1,20 @@
+schema_version = 1
+name = "SKY130 documented passive interfaces"
+
+# Interface authority only. These projections neither expose model internals
+# nor claim an ideal resistance/capacitance or omit the literal body evidence.
+[[devices]]
+identity = "sky130_fd_pr__res_high_po_0p35"
+variant = "r0-r1-substrate"
+kind = "resistor"
+pins = ["r0", "r1", "b"]
+roles = ["positive", "negative", "substrate"]
+provenance = "External .subckt declaration at https://raw.githubusercontent.com/google/skywater-pdk-libs-sky130_fd_pr/f62031a1be9aefe902d6d54cddd6f59b57627436/cells/res_high_po/sky130_fd_pr__res_high_po_0p35.model.spice line 24; SHA256 b734c53d9317e2b9397c4322bfba943c15c8fad6450164dd8205b537344f0d2a"
+
+[[devices]]
+identity = "sky130_fd_pr__cap_mim_m3_1"
+variant = "c0-c1"
+kind = "capacitor"
+pins = ["c0", "c1"]
+roles = ["positive", "negative"]
+provenance = "External .subckt declaration at https://raw.githubusercontent.com/google/skywater-pdk-libs-sky130_fd_pr/f62031a1be9aefe902d6d54cddd6f59b57627436/cells/cap_mim_m3/sky130_fd_pr__cap_mim_m3_1.model.spice line 16; SHA256 fdfadaae5e309ac66985a7fc145ab43e8b5366d67cd91d6b776a2c3c9d2b6f91"

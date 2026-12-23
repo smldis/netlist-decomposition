@@ -18,47 +18,136 @@ prevent the paper's dependency graph from being a simple DAG.
 
 | Tag HL | Pass | Pass completes | Produced block | Recognition rule | Depends on | Taxonomy edge | Execution edge | Use | Status | Implementation |
 |---:|---:|---|---|---|---|---|---|---|---|---|
+| 1 | 1 | HL1 | `bipolar_diode` | Bipolar local terminal geometry | `canonical_device` | external input | external input | known polarity and exact collector/base tie | extension | `bipolar.resolve_bipolar_structures` |
 | 1 | 1 | HL1 | `diode_transistor` | Diode transistor (Eq. 8) | `canonical_device` | external input | external input | classify the drain-gate self-connection | exact | `engine._hl1_transistors` |
+| 1 | 1 | HL1 | `known_digital_cell` | Reviewed digital library boundary | `reviewed_library_contract` | external input | external input | preidentify exact cells before transistor matching | extension | `digital_frontend.digital_front_candidates` |
+| 1 | 1 | HL1 | `known_digital_cell` | Reviewed digital library boundary | `canonical_device` | external input | external input | preserve all occurrence ports as an analog boundary | extension | `digital_frontend.digital_front_candidates` |
 | 1 | 1 | HL1 | `normal_transistor` | Normal transistor (Eq. 7) | `canonical_device` | external input | external input | classify distinct drain, gate, and source nets | exact | `engine._hl1_transistors` |
 | 2 | 2 | HL2 | `analog_inverter` | Analog inverter (Eq. 18) | `transistor_stack` | same HL | same pass | opposite-polarity all-normal halves | exact | `hl2._analog_inverters` |
 | 2 | 2 | HL2 | `analog_inverter` | Analog inverter (Eq. 18) | `differential_pair` | same HL | same pass | exclude false pair-crossing stacks | exact | `hl2._analog_inverters` |
+| 2 | 2 | HL2 | `analog_inverter` | Analog inverter (Eq. 18) | `differential_input` | same HL | same pass | exclude supported input devices from false inverter stacks | exact | `hl2._analog_inverters` |
 | 2 | 2 | HL2 | `analog_inverter` | Analog inverter (Eq. 18) | `declared_supply_nets` | external input | external input | verify each stack source rail | exact | `hl2._analog_inverters` |
+| 2 | 2 | HL2 | `bipolar_mirror_geometry` | Bipolar local terminal geometry | `canonical_device` | external input | external input | same-polarity base/emitter sharing and diode reference | extension | `bipolar.resolve_bipolar_structures` |
+| 2 | 2 | HL2 | `bipolar_shared_emitter_pair` | Bipolar local terminal geometry | `canonical_device` | external input | external input | normal same-polarity devices, distinct bases/collectors and shared nonrail emitter | extension | `bipolar.resolve_bipolar_structures` |
+| 2 | 2 | HL2 | `bipolar_shared_emitter_pair` | Bipolar local terminal geometry | `declared_supply_nets` | external input | external input | exclude shared emitter on a rail | extension | `bipolar.resolve_bipolar_structures` |
 | 2 | 2 | HL2 | `cascode_differential_pair` | Cascode differential pair (Eq. 15-17) | `differential_pair` | same HL | same pass | lower differential pair | exact | `hl2._cascode_pairs` |
 | 2 | 2 | HL2 | `cascode_differential_pair` | Cascode differential pair (Eq. 15-17) | `gate_connected_couple` | same HL | same pass | upper gate-connected couple | exact | `hl2._cascode_pairs` |
 | 2 | 2 | HL2 | `cmos_inverter` | CMOS inverter candidate | `canonical_device` | external input | external input | legacy common-gate/common-drain match | candidate | `engine._cmos_inverters` |
-| 2 | 2 | HL2 | `current_bias` | Current bias (Algorithm 1) | `transistor_stack` | same HL | same pass | candidate current-producing stack | exact | `bias.resolve_bias_blocks` |
-| 2 | 2 | HL2 | `current_bias` | Current bias (Algorithm 1) | `voltage_bias` | same HL | same pass | same-pass fixed-point partner | exact | `bias.resolve_bias_blocks` |
-| 2 | 2 | HL2 | `current_mirror` | Current mirror (Eq. 12) | `voltage_bias` | same HL | same pass | reference branch | exact | `bias.resolve_bias_blocks` |
-| 2 | 2 | HL2 | `current_mirror` | Current mirror (Eq. 12) | `current_bias` | same HL | same pass | one output branch | exact | `bias.resolve_bias_blocks` |
+| 2 | 2 | HL2 | `complementary_switch_channel` | Complementary parallel MOS channels | `canonical_device` | external input | external input | opposite-polarity normal devices with identical unordered channel endpoints | extension | `switching.resolve_switching_geometry` |
+| 2 | 2 | HL2 | `cross_coupled_pair` | Shared-source cross-coupled pair | `normal_transistor` | HL1 → HL2 | pass 1 → 2 | same-polarity pair with reciprocal gate/drain connections | extension | `hl2._cross_coupled_pairs` |
+| 2 | 2 | HL2 | `current_mirror_bias` | Current mirror bias propagation | `current_mirror_bias` | same HL | same pass | earlier qualified output must equal the reference input; seeded fixed point retains parents and origins | extension | `mirror_bias.resolve_mirror_bias_propagation` |
+| 2 | 2 | HL2 | `current_mirror_bias` | Current mirror bias propagation | `current_mirror_block` | same HL | same pass | qualify each missing structural witness without replacing direct records | extension | `mirror_bias.resolve_mirror_bias_propagation` |
+| 2 | 2 | HL2 | `current_mirror_bias` | Current mirror bias propagation | `current_mirror_block_candidate` | same HL | same pass | all sibling outputs remain forbidden throughout the complete input region | extension | `mirror_bias.resolve_mirror_bias_propagation` |
+| 2 | 2 | HL2 | `current_mirror_bias` | Current mirror bias propagation | `canonical_device` | external input | external input | reuse full terminal closure, including R/C and body/well attachments; no new cut points | extension | `mirror_bias.resolve_mirror_bias_propagation` |
+| 2 | 2 | HL2 | `current_mirror_bias` | Current mirror bias propagation | `canonical_ports` | external input | external input | inherit only specific external diode ports from matching upstream qualifications | extension | `mirror_bias.resolve_mirror_bias_propagation` |
+| 2 | 2 | HL2 | `current_mirror_bias` | Current mirror bias propagation | `declared_supply_nets` | external input | external input | supply contacts remain cut points, never propagation edges | extension | `mirror_bias.resolve_mirror_bias_propagation` |
+| 2 | 2 | HL2 | `current_mirror_bias` | Current mirror bias reference isolation | `current_mirror_block` | same HL | same pass | all outputs sharing the ordered reference, input and source; input region must reach none | exact | `mirror_bias.resolve_mirror_biases` |
+| 2 | 2 | HL2 | `current_mirror_bias` | Current mirror bias reference isolation | `current_mirror_block_candidate` | same HL | same pass | include connectivity-only sibling outputs before qualifying a reference group | exact | `mirror_bias.resolve_mirror_biases` |
+| 2 | 2 | HL2 | `current_mirror_bias` | Current mirror bias reference isolation | `canonical_device` | external input | external input | complete reference terminal closure; only MOS gate fanout may leave | exact | `mirror_bias.resolve_mirror_biases` |
+| 2 | 2 | HL2 | `current_mirror_bias` | Current mirror bias reference isolation | `canonical_ports` | external input | external input | only an actual diode-input port may supply external polarization | exact | `mirror_bias.resolve_mirror_biases` |
+| 2 | 2 | HL2 | `current_mirror_bias` | Current mirror bias reference isolation | `declared_supply_nets` | external input | external input | stop closure at supplies; require a supplied return | exact | `mirror_bias.resolve_mirror_biases` |
+| 2 | 2 | HL2 | `current_mirror_block` | Current mirror block (Eq. 12) | `voltage_bias` | same HL | same pass | reference branch | exact | `bias.resolve_bias_blocks` |
+| 2 | 2 | HL2 | `current_mirror_block` | Current mirror block (Eq. 12) | `current_mirror_branch` | same HL | same pass | one output branch | exact | `bias.resolve_bias_blocks` |
+| 2 | 2 | HL2 | `current_mirror_block_candidate` | Mirror connectivity candidate | `transistor_stack` | same HL | same pass | Eq. 12 connectivity without the Algorithm 1 bias veto | candidate | `bias.resolve_mirror_candidates` |
+| 2 | 2 | HL2 | `current_mirror_block_candidate` | Mirror connectivity candidate | `current_mirror_block` | same HL | same pass | suppress candidates already covered by stronger recognition | candidate | `bias.resolve_mirror_candidates` |
+| 2 | 2 | HL2 | `current_mirror_branch` | Current mirror branch (Algorithm 1) | `transistor_stack` | same HL | same pass | candidate current-producing stack | exact | `bias.resolve_bias_blocks` |
+| 2 | 2 | HL2 | `current_mirror_branch` | Current mirror branch (Algorithm 1) | `voltage_bias` | same HL | same pass | same-pass fixed-point partner | exact | `bias.resolve_bias_blocks` |
+| 2 | 2 | HL2 | `differential_input` | Automatically supported differential input | `normal_transistor` | HL1 → HL2 | pass 1 → 2 | normal, same-polarity input geometry | extension | `hl2._differential_inputs` |
+| 2 | 2 | HL2 | `differential_input` | Automatically supported differential input | `tail_current_path` | same HL | same pass | automatically discovered current attachment | extension | `hl2._differential_inputs` |
 | 2 | 2 | HL2 | `differential_pair` | Differential pair (Eq. 13) | `normal_transistor` | HL1 → HL2 | pass 1 → 2 | two source-coupled input devices | exact | `hl2._differential_pairs` |
-| 2 | 2 | HL2 | `differential_pair` | Differential pair (Eq. 13) | `current_bias` | same HL | same pass | tail-bias connection | exact | `hl2._differential_pairs` |
-| 2 | 2 | HL2 | `differential_pair_candidate` | Differential-pair candidate | `canonical_device` | external input | external input | legacy source-coupled structural match | candidate | `engine._differential_pairs` |
+| 2 | 2 | HL2 | `differential_pair` | Differential pair (Eq. 13) | `current_mirror_branch` | same HL | same pass | tail-bias connection | exact | `hl2._differential_pairs` |
+| 2 | 2 | HL2 | `differential_pair` | Differential pair (Eq. 13) | `declared_supply_nets` | external input | external input | shared input geometry rejects a source already identified as a rail | exact | `hl2._differential_pairs` |
+| 2 | 2 | HL2 | `differential_pair_candidate` | Differential-pair candidate | `canonical_device` | external input | external input | shared normal input geometry; complete distinct terminals and no cross gate/drain connections | candidate | `engine._differential_pairs` |
+| 2 | 2 | HL2 | `differential_pair_candidate` | Differential-pair candidate | `declared_supply_nets` | external input | external input | reject shared sources already identified as supply rails | candidate | `engine._differential_pairs` |
 | 2 | 2 | HL2 | `gate_connected_couple` | Gate-connected couple (Eq. 14) | `normal_transistor` | HL1 → HL2 | pass 1 → 2 | gate-connected upper devices | exact | `hl2._cascode_pairs` |
 | 2 | 2 | HL2 | `gate_connected_couple` | Gate-connected couple (Eq. 14) | `differential_pair` | same HL | same pass | emitted as a cascode-pair constituent | exact | `hl2._cascode_pairs` |
+| 2 | 2 | HL2 | `logic_gate` | Static CMOS Boolean relation | `canonical_device` | external input | external input | complete complementary switch networks; exhaustive binary truth qualification | extension | `logic.resolve_logic_blocks` |
+| 2 | 2 | HL2 | `logic_gate` | Static CMOS Boolean relation | `declared_supply_nets` | external input | external input | power and well context for digital abstraction | extension | `logic.resolve_logic_blocks` |
+| 2 | 2 | HL2 | `rail_connected_resistor` | Primitive resistor to declared rail | `canonical_device` | external input | external input | complete primitive resistor terminals | extension | `passives.resolve_passive_paths` |
+| 2 | 2 | HL2 | `rail_connected_resistor` | Primitive resistor to declared rail | `declared_supply_nets` | external input | external input | exact rail endpoint and classification | extension | `passives.resolve_passive_paths` |
+| 2 | 2 | HL2 | `rail_fed_cmos_pair` | Rail-fed CMOS signal geometry | `canonical_device` | external input | external input | normal complementary common-gate/common-drain devices and oriented feeds | extension | `switching.resolve_switching_geometry` |
+| 2 | 2 | HL2 | `rail_fed_cmos_pair` | Rail-fed CMOS signal geometry | `declared_supply_nets` | external input | external input | complete high and return paths | extension | `switching.resolve_switching_geometry` |
+| 2 | 2 | HL2 | `resistive_combining_network` | Two-resistor combining subnetwork | `canonical_device` | external input | external input | two primitive resistors with distinct endpoints and shared junction | extension | `feedback.resolve_feedback_geometry` |
+| 2 | 2 | HL2 | `resistive_combining_network` | Two-resistor combining subnetwork | `declared_supply_nets` | external input | external input | all three nets are nonrail | extension | `feedback.resolve_feedback_geometry` |
+| 2 | 2 | HL2 | `resistive_combining_network` | Two-resistor combining subnetwork | `canonical_ports` | external input | external input | junction scope | extension | `feedback.resolve_feedback_geometry` |
+| 2 | 2 | HL2 | `resistive_divider_candidate` | Primitive two-resistor path | `canonical_device` | external input | external input | two resistors and represented tap loading | candidate | `passives.resolve_passive_paths` |
+| 2 | 2 | HL2 | `resistive_divider_candidate` | Primitive two-resistor path | `canonical_ports` | external input | external input | preserve tap scope | candidate | `passives.resolve_passive_paths` |
+| 2 | 2 | HL2 | `resistive_divider_candidate` | Primitive two-resistor path | `declared_supply_nets` | external input | external input | identify return without interpreting resistor values | candidate | `passives.resolve_passive_paths` |
+| 2 | 2 | HL2 | `resistor_coupled_input` | Resistor-coupled input geometry | `canonical_device` | external input | external input | normal same-polarity input devices and one literal source resistor | extension | `resistive.resolve_resistor_coupled_inputs` |
+| 2 | 2 | HL2 | `resistor_coupled_input` | Resistor-coupled input geometry | `declared_supply_nets` | external input | external input | exclude rail-connected sources | extension | `resistive.resolve_resistor_coupled_inputs` |
+| 2 | 2 | HL2 | `resistor_coupled_input_path` | Resistor-coupled branch feed | `resistor_coupled_input` | same HL | same pass | separate source interface for each input device | extension | `resistive.resolve_resistor_coupled_inputs` |
+| 2 | 2 | HL2 | `resistor_coupled_input_path` | Resistor-coupled branch feed | `transistor_stack` | same HL | same pass | complete oriented feed path | extension | `resistive.resolve_resistor_coupled_inputs` |
+| 2 | 2 | HL2 | `resistor_coupled_input_path` | Resistor-coupled branch feed | `canonical_device` | external input | external input | optional primitive current source | extension | `resistive.resolve_resistor_coupled_inputs` |
+| 2 | 2 | HL2 | `resistor_coupled_input_path` | Resistor-coupled branch feed | `canonical_ports` | external input | external input | actual boundary terminal | extension | `resistive.resolve_resistor_coupled_inputs` |
+| 2 | 2 | HL2 | `series_rc` | Isolated primitive series RC | `canonical_device` | external input | external input | one resistor and capacitor with an isolated common junction | extension | `passives.resolve_passive_paths` |
+| 2 | 2 | HL2 | `series_rc` | Isolated primitive series RC | `canonical_ports` | external input | external input | exclude exposed intermediate junctions | extension | `passives.resolve_passive_paths` |
+| 2 | 2 | HL2 | `series_rc` | Isolated primitive series RC | `declared_supply_nets` | external input | external input | exclude rail junctions | extension | `passives.resolve_passive_paths` |
 | 2 | 2 | HL2 | `source_follower` | Source follower | `normal_transistor` | HL1 → HL2 | pass 1 → 2 | common-drain signal device | extension | `hl2._source_followers` |
-| 2 | 2 | HL2 | `source_follower` | Source follower | `current_bias` | same HL | same pass | output-node bias | extension | `hl2._source_followers` |
+| 2 | 2 | HL2 | `source_follower` | Source follower | `current_mirror_branch` | same HL | same pass | output-node bias | extension | `hl2._source_followers` |
+| 2 | 2 | HL2 | `source_follower` | Source follower | `differential_input` | same HL | same pass | exclude supported input devices | extension | `hl2._source_followers` |
 | 2 | 2 | HL2 | `source_follower` | Source follower | `declared_supply_nets` | external input | external input | verify the two rail connections | extension | `hl2._source_followers` |
+| 2 | 2 | HL2 | `source_output_local_feedback` | Source-output local feedback | `canonical_device` | external input | external input | two normal MOS with literal source-output and drain-to-gate return | extension | `feedback.resolve_feedback_geometry` |
+| 2 | 2 | HL2 | `source_output_local_feedback` | Source-output local feedback | `declared_supply_nets` | external input | external input | polarity-matching feedback-device return | extension | `feedback.resolve_feedback_geometry` |
+| 2 | 2 | HL2 | `switched_capacitor_attachment` | Switch-channel capacitor attachment | `complementary_switch_channel` | same HL | same pass | channel endpoint and controls | extension | `switching.resolve_switching_geometry` |
+| 2 | 2 | HL2 | `switched_capacitor_attachment` | Switch-channel capacitor attachment | `canonical_device` | external input | external input | primitive capacitor terminal incidence | extension | `switching.resolve_switching_geometry` |
+| 2 | 2 | HL2 | `tail_current_path` | Automatic tail-current path | `normal_transistor` | HL1 → HL2 | pass 1 → 2 | source-coupled input geometry without requiring recognized bias | extension | `hl2._tail_current_paths` |
+| 2 | 2 | HL2 | `tail_current_path` | Automatic tail-current path | `transistor_stack` | same HL | same pass | optional same-polarity current-carrying path | extension | `hl2._tail_current_paths` |
+| 2 | 2 | HL2 | `tail_current_path` | Automatic tail-current path | `canonical_device` | external input | external input | ideal current sources and control-net incidence | extension | `hl2._tail_current_paths` |
+| 2 | 2 | HL2 | `tail_current_path` | Automatic tail-current path | `canonical_ports` | external input | external input | actual boundary terminals and control scope | extension | `hl2._tail_current_paths` |
+| 2 | 2 | HL2 | `tail_current_path` | Automatic tail-current path | `declared_supply_nets` | external input | external input | exclude direct supply attachments | extension | `hl2._tail_current_paths` |
 | 2 | 2 | HL2 | `transistor_stack` | Transistor stack (Eq. 9) | `normal_transistor` | HL1 → HL2 | pass 1 → 2 | eligible stack member | exact | `engine.transistor_stack_rule` |
 | 2 | 2 | HL2 | `transistor_stack` | Transistor stack (Eq. 9) | `diode_transistor` | HL1 → HL2 | pass 1 → 2 | eligible stack member | exact | `engine.transistor_stack_rule` |
 | 2 | 2 | HL2 | `voltage_bias` | Voltage bias (Algorithm 1) | `transistor_stack` | same HL | same pass | candidate voltage-producing stack | exact | `bias.resolve_bias_blocks` |
-| 2 | 2 | HL2 | `voltage_bias` | Voltage bias (Algorithm 1) | `current_bias` | same HL | same pass | same-pass fixed-point partner | exact | `bias.resolve_bias_blocks` |
+| 2 | 2 | HL2 | `voltage_bias` | Voltage bias (Algorithm 1) | `current_mirror_branch` | same HL | same pass | same-pass fixed-point partner | exact | `bias.resolve_bias_blocks` |
+| 3 | 3 | HL3, HL4 | `complementary_source_output_pair` | Analog output feed and driver incidence | `transistor_stack` | HL2 → HL3 | pass 2 → 3 | opposite-polarity common-source outputs and oriented drain paths | extension | `output_composition.resolve_output_compositions` |
+| 3 | 3 | HL3, HL4 | `complementary_source_output_pair` | Analog output feed and driver incidence | `declared_supply_nets` | external input | external input | exact upper drain endpoints | extension | `output_composition.resolve_output_compositions` |
+| 3 | 3 | HL3, HL4 | `coupled_gate_source_reference` | Compound reference and branch-control geometry | `current_mirror_block` | HL2 → HL3 | pass 2 → 3 | reference/output relationship when strict | extension | `compound_bias.resolve_compound_bias` |
+| 3 | 3 | HL3, HL4 | `coupled_gate_source_reference` | Compound reference and branch-control geometry | `current_mirror_block_candidate` | HL2 → HL3 | pass 2 → 3 | reference/output relationship when structurally supported | extension | `compound_bias.resolve_compound_bias` |
+| 3 | 3 | HL3, HL4 | `coupled_gate_source_reference` | Compound reference and branch-control geometry | `canonical_device` | external input | external input | exact diode and consumer terminal attachments | extension | `compound_bias.resolve_compound_bias` |
+| 3 | 3 | HL3, HL4 | `current_transfer_branch` | Oriented current-transfer branch | `resistor_coupled_input` | HL2 → HL3 | pass 2 → 3 | one exact input drain and source branch | extension | `current_transfer.resolve_current_transfer_relations` |
+| 3 | 3 | HL3, HL4 | `current_transfer_branch` | Oriented current-transfer branch | `canonical_device` | external input | external input | same-polarity upper pair with shared source on that drain | extension | `current_transfer.resolve_current_transfer_relations` |
+| 3 | 3 | HL3, HL4 | `current_transfer_branch` | Oriented current-transfer branch | `declared_supply_nets` | external input | external input | current junction is nonrail | extension | `current_transfer.resolve_current_transfer_relations` |
+| 3 | 3 | HL3, HL4 | `current_transfer_resistor_attachment` | Current-transfer resistor attachment | `current_transfer_branch` | same HL | same pass | each upper drain remains separately identified | extension | `current_transfer.resolve_current_transfer_relations` |
+| 3 | 3 | HL3, HL4 | `current_transfer_resistor_attachment` | Current-transfer resistor attachment | `rail_connected_resistor` | HL2 → HL3 | pass 2 → 3 | literal primitive resistor orientation and rail class | extension | `current_transfer.resolve_current_transfer_relations` |
+| 3 | 3 | HL3, HL4 | `dual_control_output_pair` | Analog output feed and driver incidence | `canonical_device` | external input | external input | opposite normal MOS, common nonrail drain, distinct nonrail gates | extension | `output_composition.resolve_output_compositions` |
+| 3 | 3 | HL3, HL4 | `dual_control_output_pair` | Analog output feed and driver incidence | `declared_supply_nets` | external input | external input | opposite unambiguous channel source rails | extension | `output_composition.resolve_output_compositions` |
 | 3 | 3 | HL3, HL4 | `load` | Load (Algorithm 3) | `transconductance` | same HL | same pass | defines searched output nets | exact | `stages._load` |
+| 3 | 3 | HL3, HL4 | `load` | Load (Algorithm 3) | `differential_input` | HL2 → HL3 | pass 2 → 3 | exclude another supported input unit from the load | exact | `stages._load` |
 | 3 | 3 | HL3, HL4 | `load` | Load (Algorithm 3) | `transistor_stack` | HL2 → HL3 | pass 2 → 3 | load-part candidates | exact | `stages._load` |
 | 3 | 3 | HL3, HL4 | `load` | Load (Algorithm 3) | `declared_supply_nets` | external input | external input | recognize rail-connected load parts | exact | `stages._load` |
+| 3 | 3 | HL3, HL4 | `multi_reference_controlled_stacks` | Compound reference and branch-control geometry | `transistor_stack` | HL2 → HL3 | pass 2 → 3 | paired two-device branches | extension | `compound_bias.resolve_compound_bias` |
+| 3 | 3 | HL3, HL4 | `multi_reference_controlled_stacks` | Compound reference and branch-control geometry | `canonical_device` | external input | external input | three exact diode reference connections | extension | `compound_bias.resolve_compound_bias` |
+| 3 | 3 | HL3, HL4 | `output_pair_stage_connection` | Analog output feed and driver incidence | `dual_control_output_pair` | same HL | same pass | exact branch control gate | extension | `output_composition.resolve_output_compositions` |
+| 3 | 3 | HL3, HL4 | `output_pair_stage_connection` | Analog output feed and driver incidence | `amplification_stage` | HL4 → HL3 | same pass | literal represented stage output when present | extension | `output_composition.resolve_output_compositions` |
+| 3 | 3 | HL3, HL4 | `output_pair_stage_connection` | Analog output feed and driver incidence | `amplification_stage_candidate` | HL4 → HL3 | same pass | literal supported stage output when present | extension | `output_composition.resolve_output_compositions` |
+| 3 | 3 | HL3, HL4 | `paired_source_output_network` | Analog output feed and driver incidence | `complementary_source_output_pair` | same HL | same pass | two disjoint output cores | extension | `output_composition.resolve_output_compositions` |
+| 3 | 3 | HL3, HL4 | `paired_source_output_network` | Analog output feed and driver incidence | `source_output_gate_feed` | same HL | same pass | corresponding gate feed interfaces | extension | `output_composition.resolve_output_compositions` |
+| 3 | 3 | HL3, HL4 | `resistor_coupled_current_transfer` | Resistor-coupled current-transfer composition | `current_transfer_branch` | same HL | same pass | two disjoint corresponding branches | extension | `current_transfer.resolve_current_transfer_relations` |
+| 3 | 3 | HL3, HL4 | `resistor_coupled_current_transfer` | Resistor-coupled current-transfer composition | `resistor_coupled_input_path` | HL2 → HL3 | pass 2 → 3 | complete branch-specific feeds disjoint from both cores and each other | extension | `current_transfer.resolve_current_transfer_relations` |
 | 3 | 3 | HL3, HL4 | `source_follower_stage` | Source-follower stage | `source_follower` | HL2 → HL3 | pass 2 → 3 | voltage-buffer signal block | extension | `stages._follower_stages` |
 | 3 | 3 | HL3, HL4 | `source_follower_stage` | Source-follower stage | `stage_bias` | same HL | same pass | voltage-output stage bias | extension | `stages._follower_stages` |
+| 3 | 3 | HL3, HL4 | `source_output_feedback_feed` | Analog output feed and driver incidence | `source_output_local_feedback` | HL2 → HL3 | pass 2 → 3 | exact local source-output feedback core | extension | `output_composition.resolve_output_compositions` |
+| 3 | 3 | HL3, HL4 | `source_output_feedback_feed` | Analog output feed and driver incidence | `transistor_stack` | HL2 → HL3 | pass 2 → 3 | disjoint oriented opposite-polarity rail-to-feedback-node feed | extension | `output_composition.resolve_output_compositions` |
+| 3 | 3 | HL3, HL4 | `source_output_feedback_feed` | Analog output feed and driver incidence | `current_mirror_branch` | HL2 → HL3 | pass 2 → 3 | complete feed-segment evidence when present | extension | `output_composition.resolve_output_compositions` |
+| 3 | 3 | HL3, HL4 | `source_output_feedback_feed` | Analog output feed and driver incidence | `current_mirror_block` | HL2 → HL3 | pass 2 → 3 | complete feed-segment evidence when present | extension | `output_composition.resolve_output_compositions` |
+| 3 | 3 | HL3, HL4 | `source_output_feedback_feed` | Analog output feed and driver incidence | `current_mirror_block_candidate` | HL2 → HL3 | pass 2 → 3 | literal feed-segment evidence when present | extension | `output_composition.resolve_output_compositions` |
+| 3 | 3 | HL3, HL4 | `source_output_gate_feed` | Analog output feed and driver incidence | `complementary_source_output_pair` | same HL | same pass | exact controlled member gate | extension | `output_composition.resolve_output_compositions` |
+| 3 | 3 | HL3, HL4 | `source_output_gate_feed` | Analog output feed and driver incidence | `canonical_device` | external input | external input | separate resistor and capacitor attachments | extension | `output_composition.resolve_output_compositions` |
 | 3 | 3 | HL3, HL4 | `stage_bias` | Current-output stage bias (Eq. 28-29) | `transconductance` | same HL | same pass | defines the biased source nets | exact | `stages._stage_bias` |
-| 3 | 3 | HL3, HL4 | `stage_bias` | Current-output stage bias (Eq. 28-29) | `current_bias` | HL2 → HL3 | pass 2 → 3 | current-output bias branches | exact | `stages._stage_bias` |
+| 3 | 3 | HL3, HL4 | `stage_bias` | Current-output stage bias (Eq. 28-29) | `current_mirror_branch` | HL2 → HL3 | pass 2 → 3 | current-output bias branches | exact | `stages._stage_bias` |
 | 3 | 3 | HL3, HL4 | `stage_bias` | Follower voltage-output stage bias | `source_follower` | HL2 → HL3 | pass 2 → 3 | defines the buffered output net | extension | `stages._follower_stages` |
-| 3 | 3 | HL3, HL4 | `stage_bias` | Follower voltage-output stage bias | `current_bias` | HL2 → HL3 | pass 2 → 3 | voltage-output bias branch | extension | `stages._follower_stages` |
+| 3 | 3 | HL3, HL4 | `stage_bias` | Follower voltage-output stage bias | `current_mirror_branch` | HL2 → HL3 | pass 2 → 3 | voltage-output bias branch | extension | `stages._follower_stages` |
 | 3 | 3 | HL3, HL4 | `stage_bias` | Voltage-output stage bias (Eq. 27) | `transconductance` | same HL | same pass | defines the biased output | exact | `stages._symmetric_stage` |
 | 3 | 3 | HL3, HL4 | `stage_bias` | Voltage-output stage bias (Eq. 27) | `voltage_bias` | HL2 → HL3 | pass 2 → 3 | single voltage-output bias | exact | `stages._symmetric_stage` |
 | 3 | 3 | HL3, HL4 | `stage_bias` | Voltage-output stage bias (Eq. 27) | `amplification_stage` | HL4 → HL3 | same pass | resolved inside the stage loop | exact | `stages._symmetric_stage` |
+| 3 | 3 | HL3, HL4 | `stage_driven_output_pair` | Analog output feed and driver incidence | `dual_control_output_pair` | same HL | same pass | same pair and common output | extension | `output_composition.resolve_output_compositions` |
+| 3 | 3 | HL3, HL4 | `stage_driven_output_pair` | Analog output feed and driver incidence | `output_pair_stage_connection` | same HL | same pass | complete two-control provenance without independent-drive claim | extension | `output_composition.resolve_output_compositions` |
 | 3 | 3 | HL3, HL4 | `transconductance` | Inverting transconductance (Eq. 23) | `analog_inverter` | HL2 → HL3 | pass 2 → 3 | select the signal-side stack | exact | `stages._inverting_stages` |
 | 3 | 3 | HL3, HL4 | `transconductance` | Inverting transconductance (Eq. 23) | `amplification_stage` | HL4 → HL3 | same pass | preceding-stage output drives its gate | exact | `stages._inverting_stages` |
-| 3 | 3 | HL3, HL4 | `transconductance` | Inverting transconductance (Eq. 23) | `current_bias` | HL2 → HL3 | pass 2 → 3 | opposite inverter half biases the output | exact | `stages._inverting_stages` |
+| 3 | 3 | HL3, HL4 | `transconductance` | Inverting transconductance (Eq. 23) | `current_mirror_branch` | HL2 → HL3 | pass 2 → 3 | opposite inverter half biases the output | exact | `stages._inverting_stages` |
 | 3 | 3 | HL3, HL4 | `transconductance` | Non-inverting transconductance (Eq. 20-22) | `differential_pair` | HL2 → HL3 | pass 2 → 3 | simple, complementary, or CMFB unit | exact | `stages._transconductances` |
 | 3 | 3 | HL3, HL4 | `transconductance` | Non-inverting transconductance (Eq. 20-22) | `cascode_differential_pair` | HL2 → HL3 | pass 2 → 3 | optional cascoded unit | exact | `stages._transconductances` |
+| 3 | 3 | HL3, HL4 | `voltage_controlled_transfer` | Native voltage-controlled source interface | `canonical_device` | external input | external input | exact VCVS/VCCS control/output pairs and literal gain; known zero excluded | extension | `controlled_sources.resolve_controlled_sources` |
 | 4 | 3 | HL3, HL4 | `amplification_stage` | Current-biased inverting stage (Eq. 34-35) | `analog_inverter` | HL2 → HL4 | pass 2 → 3 | candidate stage structure | exact | `stages._inverting_stages` |
 | 4 | 3 | HL3, HL4 | `amplification_stage` | Current-biased inverting stage (Eq. 34-35) | `amplification_stage` | same HL | same pass | preceding stage and fixed-point chain | exact | `stages._inverting_stages` |
 | 4 | 3 | HL3, HL4 | `amplification_stage` | Current-biased inverting stage (Eq. 34-35) | `transconductance` | HL3 → HL4 | same pass | inverting signal block emitted in-loop | exact | `stages._inverting_stages` |
@@ -71,15 +160,74 @@ prevent the paper's dependency graph from being a simple DAG.
 | 4 | 3 | HL3, HL4 | `amplification_stage` | Symmetrical-OTA inverting stage (Eq. 36) | `voltage_bias` | HL2 → HL4 | pass 2 → 3 | load and voltage-output bias structures | exact | `stages._symmetric_stage` |
 | 4 | 3 | HL3, HL4 | `amplification_stage` | Symmetrical-OTA inverting stage (Eq. 36) | `transconductance` | HL3 → HL4 | same pass | inverting signal block emitted in-loop | exact | `stages._symmetric_stage` |
 | 4 | 3 | HL3, HL4 | `amplification_stage` | Symmetrical-OTA inverting stage (Eq. 36) | `stage_bias` | HL3 → HL4 | same pass | voltage-output bias emitted in-loop | exact | `stages._symmetric_stage` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Complete resistor/MOS load stage | `differential_input` | HL2 → HL4 | pass 2 → 3 | supported transconductance geometry | candidate | `stages._resistor_supported_stages` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Complete resistor/MOS load stage | `tail_current_path` | HL2 → HL4 | pass 2 → 3 | complete disjoint feeds | candidate | `stages._resistor_supported_stages` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Complete resistor/MOS load stage | `rail_connected_resistor` | HL2 → HL4 | pass 2 → 3 | per-output resistor witnesses | candidate | `stages._resistor_supported_stages` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Complete resistor/MOS load stage | `transistor_stack` | HL2 → HL4 | pass 2 → 3 | optional per-output MOS load witnesses | candidate | `stages._resistor_supported_stages` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Local later-stage signal paths | `transistor_stack` | HL2 → HL4 | pass 2 → 3 | rail-return signal and ordered feed paths | candidate | `signal_paths.resolve_signal_paths` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Local later-stage signal paths | `current_mirror_branch` | HL2 → HL4 | pass 2 → 3 | complete feed or contiguous feed segment evidence | candidate | `signal_paths.resolve_signal_paths` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Local later-stage signal paths | `current_mirror_block` | HL2 → HL4 | pass 2 → 3 | mirror bridge or output-feed segment evidence | candidate | `signal_paths.resolve_signal_paths` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Local later-stage signal paths | `current_mirror_block_candidate` | HL2 → HL4 | pass 2 → 3 | weaker mirror bridge or feed evidence retained | candidate | `signal_paths.resolve_signal_paths` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Local later-stage signal paths | `differential_input` | HL2 → HL4 | pass 2 → 3 | exclude input members from false signal stacks | candidate | `signal_paths.resolve_signal_paths` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Local later-stage signal paths | `amplification_stage` | same HL | same pass | differential roots, existing later stages and subset exclusions | candidate | `signal_paths.resolve_signal_paths` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Local later-stage signal paths | `amplification_stage_candidate` | same HL | same pass | automatic differential roots and later local paths | candidate | `signal_paths.resolve_signal_paths` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Local later-stage signal paths | `declared_supply_nets` | external input | external input | source return context | candidate | `signal_paths.resolve_signal_paths` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Stage composition from automatic current paths | `differential_input` | HL2 → HL4 | pass 2 → 3 | supported simple, cascoded, combined or independently fed parallel input geometry | candidate | `stages._supported_stages` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Stage composition from automatic current paths | `tail_current_path` | HL2 → HL4 | pass 2 → 3 | all current endpoints and control evidence retained | candidate | `stages._supported_stages` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Stage composition from automatic current paths | `transistor_stack` | HL2 → HL4 | pass 2 → 3 | shared load matcher excluding other signal inputs | candidate | `stages._supported_stages` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Stage composition from automatic current paths | `declared_supply_nets` | external input | external input | load return context | candidate | `stages._supported_stages` |
+| 4 | 3 | HL3, HL4 | `amplification_stage_candidate` | Stage composition from automatic current paths | `amplification_stage` | same HL | same pass | suppress interpretations already covered by paper stages | candidate | `stages._supported_stages` |
+| 4 | 3 | HL3, HL4 | `capacitor_signal_connection` | Capacitor-mediated stage attachment | `canonical_device` | external input | external input | literal primitive capacitor | extension | `feedback.resolve_feedback_relations` |
+| 4 | 3 | HL3, HL4 | `capacitor_signal_connection` | Capacitor-mediated stage attachment | `amplification_stage` | same HL | same pass | disjoint producer/consumer interfaces | extension | `feedback.resolve_feedback_relations` |
+| 4 | 3 | HL3, HL4 | `capacitor_signal_connection` | Capacitor-mediated stage attachment | `amplification_stage_candidate` | same HL | same pass | disjoint producer/consumer interfaces | extension | `feedback.resolve_feedback_relations` |
 | 4 | 3 | HL3, HL4 | `circuit_bias` | Circuit bias (Eq. 37) | `voltage_bias` | HL2 → HL4 | pass 2 → 3 | unclaimed voltage-bias branches | exact | `stages._circuit_bias` |
-| 4 | 3 | HL3, HL4 | `circuit_bias` | Circuit bias (Eq. 37) | `current_bias` | HL2 → HL4 | pass 2 → 3 | unclaimed current-bias branches | exact | `stages._circuit_bias` |
+| 4 | 3 | HL3, HL4 | `circuit_bias` | Circuit bias (Eq. 37) | `current_mirror_branch` | HL2 → HL4 | pass 2 → 3 | unclaimed current-bias branches | exact | `stages._circuit_bias` |
 | 4 | 3 | HL3, HL4 | `circuit_bias` | Circuit bias (Eq. 37) | `amplification_stage` | same HL | same pass | exclude stage-owned biases | exact | `stages._circuit_bias` |
 | 4 | 3 | HL3, HL4 | `circuit_bias` | Circuit bias (Eq. 37) | `source_follower_stage` | HL3 → HL4 | same pass | exclude follower-owned biases | exact | `stages._circuit_bias` |
+| 4 | 3 | HL3, HL4 | `cmos_signal_cycle` | CMOS signal cycle | `rail_fed_cmos_pair` | HL2 → HL4 | pass 2 → 3 | simple directed cycle of disjoint signal cores | extension | `switching.resolve_switching_relations` |
 | 4 | 3 | HL3, HL4 | `compensation_capacitor` | Compensation capacitor (Eq. 38) | `canonical_device` | external input | external input | capacitor terminals | exact | `stages._capacitors` |
 | 4 | 3 | HL3, HL4 | `compensation_capacitor` | Compensation capacitor (Eq. 38) | `amplification_stage` | same HL | same pass | two distinct stage outputs | exact | `stages._capacitors` |
+| 4 | 3 | HL3, HL4 | `compensation_network_candidate` | Conditional interstage series-RC compensation | `series_rc` | HL2 → HL4 | pass 2 → 3 | isolated primitive path | candidate | `regulators._compensation_context` |
+| 4 | 3 | HL3, HL4 | `compensation_network_candidate` | Conditional interstage series-RC compensation | `amplification_stage` | same HL | same pass | stage output endpoints | candidate | `regulators._compensation_context` |
+| 4 | 3 | HL3, HL4 | `compensation_network_candidate` | Conditional interstage series-RC compensation | `amplification_stage_candidate` | same HL | same pass | conditional output endpoints | candidate | `regulators._compensation_context` |
+| 4 | 3 | HL3, HL4 | `compensation_network_candidate` | Conditional interstage series-RC compensation | `stage_signal_connection` | same HL | same pass | renewed complete route between endpoints | candidate | `regulators._compensation_context` |
+| 4 | 3 | HL3, HL4 | `control_rail_connection` | Literal control-to-rail MOS connection | `stage_control_context` | same HL | same pass | controlled net and stage association | extension | `context.resolve_control_context` |
+| 4 | 3 | HL3, HL4 | `control_rail_connection` | Literal control-to-rail MOS connection | `canonical_device` | external input | external input | complete MOS drain/source path and gate binding | extension | `context.resolve_control_context` |
+| 4 | 3 | HL3, HL4 | `control_rail_connection` | Literal control-to-rail MOS connection | `declared_supply_nets` | external input | external input | literal rail endpoint, not a shutdown-state claim | extension | `context.resolve_control_context` |
+| 4 | 3 | HL3, HL4 | `driven_rail_mos` | Amplifier-driven supply transistor | `normal_transistor` | HL1 → HL4 | pass 1 → 3 | PMOS common-source or NMOS source-follower orientation | extension | `regulators._driven_mos` |
+| 4 | 3 | HL3, HL4 | `driven_rail_mos` | Amplifier-driven supply transistor | `declared_supply_nets` | external input | external input | high-supply connection | extension | `regulators._driven_mos` |
+| 4 | 3 | HL3, HL4 | `driven_rail_mos` | Amplifier-driven supply transistor | `amplification_stage` | same HL | same pass | output drives the transistor gate | extension | `regulators._driven_mos` |
+| 4 | 3 | HL3, HL4 | `driven_rail_mos` | Amplifier-driven supply transistor | `amplification_stage_candidate` | same HL | same pass | conditional output drives the transistor gate | extension | `regulators._driven_mos` |
 | 4 | 3 | HL3, HL4 | `load_capacitor` | Load capacitor (Eq. 39) | `canonical_device` | external input | external input | capacitor terminals | exact | `stages._capacitors` |
 | 4 | 3 | HL3, HL4 | `load_capacitor` | Load capacitor (Eq. 39) | `amplification_stage` | same HL | same pass | highest-stage output | exact | `stages._capacitors` |
 | 4 | 3 | HL3, HL4 | `load_capacitor` | Load capacitor (Eq. 39) | `declared_supply_nets` | external input | external input | ground terminal | exact | `stages._capacitors` |
+| 4 | 3 | HL3, HL4 | `pass_device_candidate` | Feedback-supported pass candidate | `driven_rail_mos` | same HL | same pass | separate output transistor and driver witness | candidate | `regulators._feedback_loops` |
+| 4 | 3 | HL3, HL4 | `pass_device_candidate` | Feedback-supported pass candidate | `resistive_divider_candidate` | HL2 → HL4 | pass 2 → 3 | optional literal divider feedback | candidate | `regulators._feedback_loops` |
+| 4 | 3 | HL3, HL4 | `pass_device_candidate` | Feedback-supported pass candidate | `amplification_stage` | same HL | same pass | differential root and complete route members | candidate | `regulators._feedback_loops` |
+| 4 | 3 | HL3, HL4 | `pass_device_candidate` | Feedback-supported pass candidate | `amplification_stage_candidate` | same HL | same pass | conditional differential root and route members | candidate | `regulators._feedback_loops` |
+| 4 | 3 | HL3, HL4 | `pass_device_candidate` | Feedback-supported pass candidate | `stage_signal_connection` | same HL | same pass | revalidate bindings, disjointness and secondary controls | candidate | `regulators._feedback_loops` |
+| 4 | 3 | HL3, HL4 | `pass_device_candidate` | Feedback-supported pass candidate | `declared_supply_nets` | external input | external input | physically supported return binding | candidate | `regulators._feedback_loops` |
+| 4 | 3 | HL3, HL4 | `regulator_loop_candidate` | Conditional regulator feedback loop | `pass_device_candidate` | same HL | same pass | feedback-supported pass device and interfaces | candidate | `regulators._feedback_loops` |
+| 4 | 3 | HL3, HL4 | `regulator_loop_candidate` | Conditional regulator feedback loop | `stage_signal_connection` | same HL | same pass | renewed whole-route checks and stage witnesses | candidate | `regulators._feedback_loops` |
+| 4 | 3 | HL3, HL4 | `regulator_loop_candidate` | Conditional regulator feedback loop | `resistive_divider_candidate` | HL2 → HL4 | pass 2 → 3 | optional feedback resistor membership and loading | candidate | `regulators._feedback_loops` |
+| 4 | 3 | HL3, HL4 | `regulator_loop_candidate` | Conditional regulator feedback loop | `canonical_device` | external input | external input | literal output load attachments retained as context | candidate | `regulators._feedback_loops` |
+| 4 | 3 | HL3, HL4 | `resistive_input_connection` | Resistive network input attachment | `resistive_combining_network` | HL2 → HL4 | pass 2 → 3 | junction witness | extension | `feedback.resolve_feedback_relations` |
+| 4 | 3 | HL3, HL4 | `resistive_input_connection` | Resistive network input attachment | `amplification_stage` | same HL | same pass | represented input gate | extension | `feedback.resolve_feedback_relations` |
+| 4 | 3 | HL3, HL4 | `resistive_input_connection` | Resistive network input attachment | `amplification_stage_candidate` | same HL | same pass | represented input gate | extension | `feedback.resolve_feedback_relations` |
+| 4 | 3 | HL3, HL4 | `stage_control_context` | Represented stage gate context | `amplification_stage` | same HL | same pass | member gates outside declared signal inputs | extension | `context.resolve_control_context` |
+| 4 | 3 | HL3, HL4 | `stage_control_context` | Represented stage gate context | `amplification_stage_candidate` | same HL | same pass | conditional member gates with unchanged stage identity | extension | `context.resolve_control_context` |
+| 4 | 3 | HL3, HL4 | `stage_control_context` | Represented stage gate context | `canonical_device` | external input | external input | literal gate, diode and neighboring device incidence | extension | `context.resolve_control_context` |
+| 4 | 3 | HL3, HL4 | `stage_control_context` | Represented stage gate context | `canonical_ports` | external input | external input | port versus undeclared scope | extension | `context.resolve_control_context` |
+| 4 | 3 | HL3, HL4 | `stage_control_context` | Represented stage gate context | `declared_supply_nets` | external input | external input | rail binding without inferring fixed bias | extension | `context.resolve_control_context` |
+| 4 | 3 | HL3, HL4 | `stage_resistor_attachment` | Literal stage resistor attachment | `rail_connected_resistor` | HL2 → HL4 | pass 2 → 3 | retain literal attachment without extending stage ownership | extension | `stages._stage_resistor_attachments` |
+| 4 | 3 | HL3, HL4 | `stage_resistor_attachment` | Literal stage resistor attachment | `amplification_stage` | same HL | same pass | formal output interface | extension | `stages._stage_resistor_attachments` |
+| 4 | 3 | HL3, HL4 | `stage_resistor_attachment` | Literal stage resistor attachment | `amplification_stage_candidate` | same HL | same pass | conditional output interface | extension | `stages._stage_resistor_attachments` |
+| 4 | 3 | HL3, HL4 | `stage_signal_connection` | Local stage signal attachments | `amplification_stage` | same HL | same pass | device-disjoint producer/consumer interfaces | extension | `signal_paths.resolve_signal_paths` |
+| 4 | 3 | HL3, HL4 | `stage_signal_connection` | Local stage signal attachments | `amplification_stage_candidate` | same HL | same pass | reachable local producer/consumer interfaces | extension | `signal_paths.resolve_signal_paths` |
+| 4 | 3 | HL3, HL4 | `unresolved_device_context` | Unresolved represented-device context | `canonical_device` | external input | external input | unsupported cell or unresolved primitive; preserve missing terminals | extension | `context.resolve_control_context` |
+| 4 | 3 | HL3, HL4 | `unresolved_device_context` | Unresolved represented-device context | `amplification_stage` | same HL | same pass | optional shared nonrail incidence, never ownership | extension | `context.resolve_control_context` |
+| 4 | 3 | HL3, HL4 | `unresolved_device_context` | Unresolved represented-device context | `amplification_stage_candidate` | same HL | same pass | optional shared nonrail incidence | extension | `context.resolve_control_context` |
+| 4 | 3 | HL3, HL4 | `unresolved_device_context` | Unresolved represented-device context | `declared_supply_nets` | external input | external input | exclude rail-only association | extension | `context.resolve_control_context` |
 
 ## Composition passes
 
@@ -89,9 +237,52 @@ prevent the paper's dependency graph from being a simple DAG.
 | 2 | `structure` | HL2 |
 | 3 | `stages` | HL3, HL4 |
 
+## Executable recognition passes
+
+The three composition phases group the explicit executable schedule below.
+Prerequisites require a completed computation, even when it produces no findings.
+They preserve resolver ordering; the rule table above describes finding dependencies.
+`add` retains existing findings; `rewrite` permits recorded removal or enrichment.
+Completion freezes taxonomy membership, independently of pass position.
+See [pipeline execution and evidence](pipeline.md) for intermediate snapshots and stop points.
+
+| Step | Phase | Requires | Effect | Completes | Implementation |
+|---|---|---|---|---|---|
+| `digital_boundaries` | `classify` |  | add |  | `digital_frontend.digital_front_candidates` |
+| `transistor_rules` | `classify` | `digital_boundaries` | add |  | `DecompositionEngine.extend_index` |
+| `bipolar_classification` | `classify` | `transistor_rules` | add | HL1 | `bipolar.resolve_bipolar_structures` |
+| `structural_rules` | `structure` | `bipolar_classification` | add |  | `DecompositionEngine.extend_index` |
+| `mirror_blocks` | `structure` | `structural_rules` | add |  | `bias.resolve_bias_blocks` |
+| `input_geometry` | `structure` | `mirror_blocks` | add |  | `hl2.resolve_hl2_blocks` |
+| `mirror_pruning` | `structure` | `input_geometry` | rewrite |  | `bias.prune_irrelevant` |
+| `mirror_candidates` | `structure` | `mirror_pruning` | add |  | `bias.resolve_mirror_candidates` |
+| `mirror_bias` | `structure` | `mirror_candidates` | add |  | `mirror_bias.resolve_mirror_biases` |
+| `mirror_bias_propagation` | `structure` | `mirror_bias` | add |  | `mirror_bias.resolve_mirror_bias_propagation` |
+| `passive_paths` | `structure` | `mirror_bias_propagation` | add |  | `passives.resolve_passive_paths` |
+| `resistive_inputs` | `structure` | `passive_paths` | add |  | `resistive.resolve_resistor_coupled_inputs` |
+| `feedback_geometry` | `structure` | `resistive_inputs` | add |  | `feedback.resolve_feedback_geometry` |
+| `switching_geometry` | `structure` | `feedback_geometry` | add |  | `switching.resolve_switching_geometry` |
+| `logic_structure` | `structure` | `switching_geometry` | add |  | `logic.resolve_logic_blocks` |
+| `bipolar_structure` | `structure` | `logic_structure` | add | HL2 | `bipolar.resolve_bipolar_structures` |
+| `stage_rules` | `stages` | `bipolar_structure` | add |  | `DecompositionEngine.extend_index` |
+| `stage_core` | `stages` | `stage_rules` | add |  | `stages.resolve_stage_core` |
+| `supported_stages` | `stages` | `stage_core` | add |  | `stages.resolve_supported_stages` |
+| `signal_paths` | `stages` | `supported_stages` | add |  | `signal_paths.resolve_signal_paths` |
+| `stage_resistors` | `stages` | `signal_paths` | add |  | `stages.resolve_stage_resistor_attachments` |
+| `output_relations` | `stages` | `stage_resistors` | add |  | `regulators.resolve_output_relations` |
+| `control_context` | `stages` | `output_relations` | add |  | `context.resolve_control_context` |
+| `controlled_sources` | `stages` | `control_context` | add |  | `controlled_sources.resolve_controlled_sources` |
+| `feedback_relations` | `stages` | `controlled_sources` | add |  | `feedback.resolve_feedback_relations` |
+| `switching_relations` | `stages` | `feedback_relations` | add |  | `switching.resolve_switching_relations` |
+| `current_transfer` | `stages` | `switching_relations` | add |  | `current_transfer.resolve_current_transfer_relations` |
+| `compound_bias` | `stages` | `current_transfer` | add |  | `compound_bias.resolve_compound_bias` |
+| `output_composition` | `stages` | `compound_bias` | add | HL3, HL4 | `output_composition.resolve_output_compositions` |
+
 ## External inputs
 
 | Input | Meaning |
 |---|---|
 | `canonical_device` | Canonical devices and their named terminal nets |
+| `canonical_ports` | Declared circuit pins; no inferred direction or electrical role |
 | `declared_supply_nets` | Caller-declared VDD and VSS net sets |
+| `reviewed_library_contract` | Exact digital-library occurrence interface and reviewed function authority |

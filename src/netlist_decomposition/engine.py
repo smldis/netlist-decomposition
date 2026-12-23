@@ -22,12 +22,15 @@ in the canonical netlist.  No drain/source swapping or bulk inference is done.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Iterable, Protocol, Sequence
+from typing import TYPE_CHECKING, Callable, Iterable, Protocol, Sequence
 
 from spice_canonical.canonical_netlist import Circuit, Device
 
 from netlist_decomposition import mos
 from netlist_decomposition.mos import MOS_TYPES
+
+if TYPE_CHECKING:
+    from .pipeline import PipelineResult, RecognitionPass
 
 
 @dataclass(frozen=True)
@@ -139,28 +142,74 @@ class BlockTag:
 #: metadata only -- it says nothing about *when* a kind is recognized;
 #: that is declared by ``COMPOSITION_PASSES``.
 KIND_LEVELS: dict[str, int] = {
+    "voltage_controlled_transfer": 3,
     # level 1 (Eq. 7/8)
     "normal_transistor": 1,
     "diode_transistor": 1,
+    "bipolar_diode": 1,
+    "known_digital_cell": 1,
     # level 2 (Eq. 9-19 + extensions + legacy candidates)
     "transistor_stack": 2,
     "voltage_bias": 2,
-    "current_bias": 2,
-    "current_mirror": 2,
+    "current_mirror_branch": 2,
+    "current_mirror_block": 2,
+    "current_mirror_bias": 2,
     "differential_pair": 2,
+    "cross_coupled_pair": 2,
+    "tail_current_path": 2,
+    "differential_input": 2,
+    "current_mirror_block_candidate": 2,
+    "series_rc": 2,
+    "resistive_divider_candidate": 2,
+    "rail_connected_resistor": 2,
+    "resistor_coupled_input": 2,
+    "resistor_coupled_input_path": 2,
+    "resistive_combining_network": 2,
+    "source_output_local_feedback": 2,
+    "complementary_switch_channel": 2,
+    "switched_capacitor_attachment": 2,
+    "rail_fed_cmos_pair": 2,
+    "logic_gate": 2,
     "gate_connected_couple": 2,
     "cascode_differential_pair": 2,
     "analog_inverter": 2,
     "source_follower": 2,
     "differential_pair_candidate": 2,
     "cmos_inverter": 2,
+    "bipolar_mirror_geometry": 2,
+    "bipolar_shared_emitter_pair": 2,
     # level 3 (Eq. 20-29 + follower extension)
     "transconductance": 3,
     "load": 3,
     "stage_bias": 3,
     "source_follower_stage": 3,
+    "current_transfer_branch": 3,
+    "resistor_coupled_current_transfer": 3,
+    "current_transfer_resistor_attachment": 3,
+    "source_output_feedback_feed": 3,
+    "dual_control_output_pair": 3,
+    "output_pair_stage_connection": 3,
+    "stage_driven_output_pair": 3,
+    "complementary_source_output_pair": 3,
+    "source_output_gate_feed": 3,
+    "paired_source_output_network": 3,
+    "coupled_gate_source_reference": 3,
+    "multi_reference_controlled_stacks": 3,
     # level 4 (Eq. 30-39)
     "amplification_stage": 4,
+    "amplification_stage_candidate": 4,
+    "stage_signal_connection": 4,
+    "stage_resistor_attachment": 4,
+    "resistive_input_connection": 4,
+    "capacitor_signal_connection": 4,
+    "cmos_signal_cycle": 4,
+    "driven_rail_mos": 4,
+    "pass_device_candidate": 4,
+    "regulator_loop_candidate": 4,
+    "compensation_network_candidate": 4,
+    "stage_control_context": 4,
+    "control_rail_connection": 4,
+    "unresolved_device_context": 4,
     "circuit_bias": 4,
     "compensation_capacitor": 4,
     "load_capacitor": 4,
@@ -464,18 +513,12 @@ def transistor_stack_rule(*, exclusive_internal_nets: bool = False) -> FunctionR
 def _differential_pairs(
     graph: CircuitGraph, _blocks: BlockIndex
 ) -> Iterable[BlockCandidate]:
+    """Valid input geometry whose current-feed evidence is not yet required."""
     candidates = graph.mos_devices()
     for position, left in enumerate(candidates):
         for right in candidates[position + 1 :]:
             common_source = graph.pin_net(left, "s")
-            if (
-                not mos.same_polarity(left, right)
-                or common_source is None
-                or graph.pin_net(right, "s") != common_source
-                or graph.pin_net(right, "b") != graph.pin_net(left, "b")
-                or graph.pin_net(right, "g") == graph.pin_net(left, "g")
-                or graph.pin_net(right, "d") == graph.pin_net(left, "d")
-            ):
+            if not mos.is_differential_input_pair(left, right, supply_nets=graph.supply_nets):
                 continue
             yield BlockCandidate(
                 kind="differential_pair_candidate",
@@ -547,36 +590,25 @@ class CompositionPass:
     run: PassRunner
 
 
-def _pass_rules(rules: Sequence[Rule], completes: tuple[int, ...]) -> tuple[Rule, ...]:
-    return tuple(rule for rule in rules if getattr(rule, "level", 2) in completes)
-
-
 def _run_classify(
     graph: CircuitGraph, blocks: BlockIndex, rules: Sequence[Rule]
 ) -> None:
-    DecompositionEngine(_pass_rules(rules, (1,))).extend_index(graph, blocks)
+    from .pipeline import run_composition_phase
+    run_composition_phase("classify", graph, blocks, rules)
 
 
 def _run_structure(
     graph: CircuitGraph, blocks: BlockIndex, rules: Sequence[Rule]
 ) -> None:
-    from netlist_decomposition import bias, hl2
-
-    DecompositionEngine(_pass_rules(rules, (2,))).extend_index(graph, blocks)
-    bias.resolve_bias_blocks(graph, blocks)
-    hl2.resolve_hl2_blocks(graph, blocks)
-    # Eq. 19 closes the pass, as in Algorithm 1: level 2 membership is
-    # final only after this deletion.
-    bias.prune_irrelevant(blocks)
+    from .pipeline import run_composition_phase
+    run_composition_phase("structure", graph, blocks, rules)
 
 
 def _run_stages(
     graph: CircuitGraph, blocks: BlockIndex, rules: Sequence[Rule]
 ) -> None:
-    from netlist_decomposition import stages
-
-    DecompositionEngine(_pass_rules(rules, (3, 4))).extend_index(graph, blocks)
-    stages.resolve_stage_blocks(graph, blocks)
+    from .pipeline import run_composition_phase
+    run_composition_phase("stages", graph, blocks, rules)
 
 
 #: The recognition pipeline: three composition passes mirroring Abel et
@@ -584,7 +616,8 @@ def _run_stages(
 #: (``KIND_LEVELS``).  Pass 1 classifies transistors (7.1, Eq. 7/8).
 #: Pass 2 runs the monotone structural rules (stacks, candidates),
 #: Algorithm 1 (biases, mirrors), the pair/follower/inverter resolution,
-#: and closes level 2 with the Eq. 19 deletion (7.2).  Pass 3 runs
+#: then Eq. 19 deletion and the mirror-connectivity projection (7.2 plus
+#: extensions). Pass 3 runs
 #: Algorithm 2 (7.3) and completes levels 3 AND 4 together, because the
 #: inverting transconductance (level 3, Eq. 23) and its stage bias
 #: (Eq. 27/28) are mutually dependent with the amplification stages and
@@ -592,8 +625,8 @@ def _run_stages(
 #: is the declared contract, not a level violation.  The op-amp
 #: classification above level 4 is not implemented.  Passes can be run
 #: individually on a caller-owned ``CircuitGraph``/``BlockIndex`` as long
-#: as the earlier passes ran before -- later passes only read tags, never
-#: raw devices.
+#: as the earlier passes ran before. Composition reads prior tags and the
+#: canonical connectivity behind their roles; it does not reparse raw SPICE.
 COMPOSITION_PASSES: tuple[CompositionPass, ...] = (
     CompositionPass(1, "classify", (1,), _run_classify),
     CompositionPass(2, "structure", (2,), _run_structure),
@@ -608,6 +641,11 @@ def decompose(
     vdd_nets: Iterable[str] = (),
     vss_nets: Iterable[str] = (),
     max_level: int = 4,
+    technology=None,
+    library=(),
+    definitions=(),
+    sequential_library=(),
+    digital_front=None,
 ) -> tuple[BlockTag, ...]:
     """Return all functional-block tags found in one canonical circuit.
 
@@ -620,15 +658,10 @@ def decompose(
     always holds the complete pass output; the filter is a read view, not
     a deletion (unlike Eq. 19, which is a real deletion inside pass 2).
 
-    Each pass runs its monotone rules (selected by the rules' ``level``
-    attribute against the pass's ``completes``) to a fixed point, then its
-    resolution steps -- Algorithm 1, the pair/follower/inverter
-    recognition, and the closing Eq. 19 deletion in pass 2 (see
-    ``netlist_decomposition.bias`` and ``.hl2``); Algorithm 2's
-    transconductance/load/stage-bias recognition, amplification-stage
-    loop, circuit bias, and capacitors in pass 3 (see
-    ``netlist_decomposition.stages``) -- which need complete block sets
-    and negative conditions a monotone rule cannot express.
+    The executable schedule is ``pipeline.RECOGNITION_PASSES``. Its named
+    steps preserve local rule/algorithm fixed points and make pruning and
+    subsequent composition explicit. ``run_decomposition`` returns the same
+    findings with per-pass changes and intermediate snapshot inspection.
 
     ``vdd_nets``/``vss_nets`` declare the power rails.  Without them the
     Algorithm 3 load search can only find load stacks whose sources sit on
@@ -636,17 +669,61 @@ def decompose(
     is recognized.
     """
 
-    graph = CircuitGraph(circuit, vdd_nets=vdd_nets, vss_nets=vss_nets)
-    blocks = BlockIndex()
-    for composition_pass in COMPOSITION_PASSES:
-        if all(level > max_level for level in composition_pass.completes):
-            continue
-        composition_pass.run(graph, blocks, rules)
-    return tuple(
-        tag
-        for tag in blocks.as_tuple()
-        if tag.level is None or tag.level <= max_level
-    )
+    return run_decomposition(
+        circuit, rules, vdd_nets=vdd_nets, vss_nets=vss_nets,
+        max_level=max_level, technology=technology, library=library,
+        definitions=definitions, sequential_library=sequential_library,
+        digital_front=digital_front,
+    ).tags
+
+
+def run_decomposition(
+    circuit: Circuit,
+    rules: Sequence[Rule] = DEFAULT_RULES,
+    *,
+    vdd_nets: Iterable[str] = (),
+    vss_nets: Iterable[str] = (),
+    max_level: int = 4,
+    technology=None,
+    library=(),
+    definitions=(),
+    sequential_library=(),
+    digital_front=None,
+    passes: Sequence[RecognitionPass] | None = None,
+    stop_after: str | None = None,
+) -> PipelineResult:
+    """Prepare a circuit as decompose does, then return inspectable pass evidence.
+
+    An explicit alternative schedule must preserve prerequisites and completion
+    boundaries. A stop point is partial analysis: later kinds are unexamined.
+    Existing saved tags are never migrated or used as a mutable starting index.
+    """
+    from .pipeline import RECOGNITION_PASSES, run_passes
+
+    if technology is not None:
+        from netlist_decomposition.technology import resolve_technology
+        circuit = resolve_technology(circuit, technology).functional_circuit
+    high, low = tuple(vdd_nets), tuple(vss_nets)
+    library, definitions, sequential_library = tuple(library), tuple(definitions), tuple(sequential_library)
+    if digital_front is not None:
+        from netlist_decomposition.digital_frontend import validate_digital_front
+        validate_digital_front(circuit, digital_front)
+        if library or definitions or sequential_library:
+            raise ValueError("A supplied digital front already records its library context")
+        if set(digital_front.complete_logic.vdd_nets) != set(high) or set(digital_front.complete_logic.vss_nets) != set(low):
+            raise ValueError("Digital front rail context differs from decomposition")
+    elif library or sequential_library:
+        from netlist_decomposition.digital_frontend import prepare_digital_front
+        digital_front = prepare_digital_front(circuit, library=library, definitions=definitions,
+                                             sequential_library=sequential_library, vdd_nets=high, vss_nets=low)
+    elif definitions:
+        raise ValueError("Digital definitions require explicit library contracts")
+    analog = circuit if digital_front is None else digital_front.analog_circuit
+    graph = CircuitGraph(analog, vdd_nets=high, vss_nets=low)
+    graph.digital_front = digital_front
+    graph.preidentified_logic = None if digital_front is None else digital_front.complete_logic
+    return run_passes(graph, rules, passes=RECOGNITION_PASSES if passes is None else passes,
+                      max_level=max_level, stop_after=stop_after)
 
 
 def suppress_false_stacks(tags: Sequence[BlockTag]) -> tuple[BlockTag, ...]:
@@ -661,10 +738,9 @@ def suppress_false_stacks(tags: Sequence[BlockTag]) -> tuple[BlockTag, ...]:
 
     Candidate generation stays separate from suppression: ``decompose`` still
     returns these stacks, and callers opt in by filtering through this
-    function.  Full Section 4.6 handling (irrelevant same-type containment per
-    Eq. 19, and suppression informed by HL2 voltage/current biases) needs
-    functional blocks that are not implemented yet; extend this function when
-    they exist.
+    function. Eq. 19 containment pruning already runs inside the structure
+    pass; inverter and load recognition also apply their own pair-overlap
+    guards. This optional filter does not perform every Section 4.6 resolution.
     """
 
     pairs = tuple(

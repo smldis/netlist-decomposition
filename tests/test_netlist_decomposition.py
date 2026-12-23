@@ -97,6 +97,59 @@ def test_fully_shorted_or_gate_source_shorted_mos_has_no_hl1_tag() -> None:
     assert not _of_kind(tags, "transistor_stack")
 
 
+# --- Differential inputs and cross-coupled pairs ------------------------------
+
+
+def test_reciprocal_gate_drain_pair_is_not_a_differential_input_pair() -> None:
+    """Both structures can occur inside one comparator; connectivity separates them."""
+    for model, rail, bulk in (("N", "vss", "vss"), ("P", "vdd", "vdd")):
+        tags = _decompose_devices(
+            f"Mref bias bias {rail} {bulk} {model}\n"
+            f"Mtail tail bias {rail} {bulk} {model}\n"
+            f"M1 left right tail {bulk} {model}\n"
+            f"M2 right left tail {bulk} {model}\n"
+            f"M3 a input1 tail {bulk} {model}\n"
+            f"M4 b input2 tail {bulk} {model}\n"
+        )
+        coupled = frozenset({"M1", "M2"})
+        inputs = frozenset({"M3", "M4"})
+        assert any(t.members == coupled for t in _of_kind(tags, "cross_coupled_pair"))
+        for kind in ("differential_pair", "differential_pair_candidate"):
+            assert not any(t.members == coupled for t in _of_kind(tags, kind))
+            assert any(t.members == inputs for t in _of_kind(tags, kind))
+
+
+def test_one_sided_gate_drain_connection_is_neither_pair_kind() -> None:
+    for gate1, gate2 in (("right", "in2"), ("in1", "left")):
+        tags = _decompose_devices(
+            "Mref bias bias 0 0 N\nMtail tail bias 0 0 N\n"
+            f"M1 left {gate1} tail 0 N\nM2 right {gate2} tail 0 N\n"
+        )
+        for kind in ("differential_pair", "differential_pair_candidate", "cross_coupled_pair"):
+            assert not any(t.members == {"M1", "M2"} for t in _of_kind(tags, kind))
+
+
+def test_cross_coupled_pair_requires_known_equal_polarity_and_common_source() -> None:
+    for devices in (
+        "M1 left right s1 0 N\nM2 right left s2 0 N\n",
+        "M1 left right s1 0 U\nM2 right left s1 0 U\n",
+        "M1 left right s1 0 N\nM2 right left s1 vdd P\n",
+        "M1 node node s1 0 N\nM2 node node s1 0 N\n",
+    ):
+        assert not _of_kind(_decompose_devices(devices), "cross_coupled_pair")
+
+
+def test_incomplete_terminals_do_not_support_a_pair_candidate() -> None:
+    from dataclasses import replace
+
+    original = canonical_netlist.from_text(MODELS + "M1 a in1 tail 0 N\nM2 b in2 tail 0 N\n").top
+    for pin in ("g", "d"):
+        incomplete = replace(original, devices=tuple(
+            replace(d, connections=tuple(c for c in d.connections if c.pin != pin))
+            for d in original.devices))
+        assert not _of_kind(decompose(incomplete), "differential_pair_candidate")
+
+
 # --- Equation 9 stacks ---------------------------------------------------------
 
 
@@ -302,18 +355,18 @@ def _tags(kind: str):
 
 def test_tags_a_diode_reference_as_bias_pair_and_simple_mirror() -> None:
     diode = _tags("diode_transistor")
-    mirrors = _tags("current_mirror")
+    mirrors = _tags("current_mirror_block")
 
     assert [tag.members for tag in diode] == [frozenset({"MREF"})]
     assert [tag.devices_for("ordered_devices") for tag in _tags("voltage_bias")] == [
         ("MREF",)
     ]
-    assert [tag.devices_for("ordered_devices") for tag in _tags("current_bias")] == [
+    assert [tag.devices_for("ordered_devices") for tag in _tags("current_mirror_branch")] == [
         ("MOUT",)
     ]
     assert len(mirrors) == 1
     assert mirrors[0].devices_for("voltage_bias") == ("MREF",)
-    assert mirrors[0].devices_for("current_bias") == ("MOUT",)
+    assert mirrors[0].devices_for("current_mirror_branch") == ("MOUT",)
     assert mirrors[0].net_for("bias") == "bias"
     assert mirrors[0].net_for("output") == "tail"
     assert ("variant", "scm") in mirrors[0].properties
@@ -326,7 +379,7 @@ def test_multi_output_structure_becomes_pairwise_overlapping_mirrors() -> None:
         "MOUT2 o2 bias vss vss N\n"
     )
     tags = decompose(canonical_netlist.from_text(netlist).top)
-    mirrors = _of_kind(tags, "current_mirror")
+    mirrors = _of_kind(tags, "current_mirror_block")
 
     # One voltage bias shared by two overlapping pairwise mirrors: the
     # paper's current-mirror bench is this overlap, not an aggregate tag.
@@ -351,18 +404,18 @@ def test_cascode_mirror_prunes_contained_simple_mirror() -> None:
     assert [tag.members for tag in _of_kind(tags, "voltage_bias")] == [
         frozenset({"MA", "MB"})
     ]
-    assert [tag.members for tag in _of_kind(tags, "current_bias")] == [
+    assert [tag.members for tag in _of_kind(tags, "current_mirror_branch")] == [
         frozenset({"MC", "MD"})
     ]
-    mirrors = _of_kind(tags, "current_mirror")
+    mirrors = _of_kind(tags, "current_mirror_block")
     assert len(mirrors) == 1
     assert mirrors[0].devices_for("voltage_bias") == ("MA", "MB")
-    assert mirrors[0].devices_for("current_bias") == ("MC", "MD")
+    assert mirrors[0].devices_for("current_mirror_branch") == ("MC", "MD")
     assert mirrors[0].net_for("output") == "out"
     assert ("variant", "unclassified") in mirrors[0].properties
 
 
-def test_current_bias_rejected_when_drain_drives_same_doping_gate() -> None:
+def test_current_mirror_branch_rejected_when_drain_drives_same_doping_gate() -> None:
     # MOUT's drain feeds MLOAD's gate: per Alg. 1 line 8 (Eq. 11's negated
     # existential) MOUT cannot be a current bias, so no mirror is formed.
     tags = _decompose_devices(
@@ -372,8 +425,8 @@ def test_current_bias_rejected_when_drain_drives_same_doping_gate() -> None:
     )
 
     assert not _of_kind(tags, "voltage_bias")
-    assert not _of_kind(tags, "current_bias")
-    assert not _of_kind(tags, "current_mirror")
+    assert not _of_kind(tags, "current_mirror_branch")
+    assert not _of_kind(tags, "current_mirror_block")
 
 
 def test_supply_nets_are_declared_not_inferred() -> None:
@@ -431,7 +484,7 @@ def test_dependent_rules_reject_unknown_polarity() -> None:
     )
     tags = decompose(canonical_netlist.from_text(netlist).top, rules)
 
-    assert not _of_kind(tags, "current_mirror")
+    assert not _of_kind(tags, "current_mirror_block")
     assert not _of_kind(tags, "differential_pair_candidate")
 
 
@@ -448,7 +501,7 @@ FIVE_TRANSISTOR_OTA = (
 )
 
 
-def test_full_differential_pair_requires_current_bias_tail() -> None:
+def test_full_differential_pair_requires_current_mirror_branch_tail() -> None:
     tags = _decompose_devices(FIVE_TRANSISTOR_OTA)
     pairs = _of_kind(tags, "differential_pair")
 
@@ -594,7 +647,7 @@ def test_source_follower_stage_from_rail_transistor_and_biased_output() -> None:
     assert len(stages) == 1
     assert stages[0].members == frozenset({"MFOL", "MSINK"})
     assert stages[0].devices_for("follower") == ("MFOL",)
-    assert stages[0].devices_for("current_biases") == ("MSINK",)
+    assert stages[0].devices_for("current_mirror_branches") == ("MSINK",)
     assert stages[0].net_for("input") == "in"
     assert stages[0].net_for("output") == "out"
 
@@ -623,7 +676,7 @@ def test_max_level_completes_and_filters_tagging_sets() -> None:
 
     hl2_kinds = {tag.kind for tag in decompose(netlist.top, max_level=2, **rails)}
     assert "source_follower" in hl2_kinds
-    assert "current_mirror" in hl2_kinds
+    assert "current_mirror_block" in hl2_kinds
     assert not hl2_kinds & {"stage_bias", "source_follower_stage"}
 
     full_kinds = {tag.kind for tag in decompose(netlist.top, **rails)}
@@ -829,7 +882,7 @@ def test_tags_carry_their_hierarchy_level() -> None:
     levels = {tag.kind: tag.level for tag in tags}
 
     assert levels["normal_transistor"] == 1
-    assert levels["current_bias"] == 2
+    assert levels["current_mirror_branch"] == 2
     assert levels["stage_bias"] == 3
     assert levels["amplification_stage"] == 4
 

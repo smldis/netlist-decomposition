@@ -1,5 +1,8 @@
 # Functional Decomposition: Abel et al. (2021) Alignment
 
+Evaluation and research record paths below refer to local, unshipped evidence.
+See [local evaluation and publication](local-evaluation.md).
+
 Scope note for `src/netlist_decomposition/`. The reference is Abel, Neuner,
 Graeb (2021), *A Functional Block Decomposition Method for Automatic Op-Amp
 Design*. Only the parts listed below are implemented; this is not the full
@@ -61,15 +64,26 @@ python scripts/generate_decomposition_dependencies.py --check
   "current-mirror bench" is that overlap, not a block type.  The `variant`
   property is `scm` only for the one-plus-one composition (the paper's
   simple current mirror); everything else is `unclassified`.
+- **Mirror-connectivity candidate (extension).** `current_mirror_block_candidate`
+  applies the same Eq. 12 stack geometry without requiring Algorithm 1 bias
+  identity. It retains complete control coverage: each output-branch gate must
+  be a reference-branch gate or drain. This lifts the output gate-fanout veto
+  alone; relaxing gate coverage also admits unrelated tail-plus-input stacks.
+  Roles `voltage_branch`/`current_branch` retain source-to-drain order without
+  claiming recognized voltage/current biases. `recognition=connectivity_only`
+  and `operation=unresolved` keep the limitation explicit. Candidates already
+  contained in stronger mirrors, and strict subsets of other candidates, are
+  omitted; equal-member alternatives with different roles remain visible.
 - **Irrelevant multiple assignments (Eq. 19).** Voltage biases, current
   biases, and current mirrors whose member set is a strict subset of
   another block of the same kind are deleted (the simple mirror inside a
   cascode mirror, Fig. 10a).  Other kinds, including stacks, are never
   pruned.  As in the paper, the deletion closes hierarchy level 2: it is
-  physically removed from the block index at the end of the structure
+  physically removed from the block index within the structure
   pass -- after the differential pairs, which Algorithm 1 finds against
   the pre-deletion current biases -- so the stage pass and every caller
-  read the cleaned set directly.
+  read the cleaned set directly. The independent mirror-connectivity projection
+  runs after pruning, before this pass completes level 2.
 - **Differential pair, gate-connected couple, cascode pair (Eq. 13-17).**
   `netlist_decomposition.hl2` recognizes the full `differential_pair` (two
   normal transistors, equal doping, connected only at their sources, with a
@@ -78,9 +92,19 @@ python scripts/generate_decomposition_dependencies.py --check
   `fcdp`/`cdp` doping subtypes.  Matching Algorithm 1's ordering, pairs are
   found against the pre-Eq.-19 current biases.  Couples are only tagged as
   constituents of a cascode pair; standalone Eq. 14 matches (e.g. the upper
-  devices of a cascode mirror) are not emitted.  Eq. 13 has no bulk
-  condition, unlike the legacy `differential_pair_candidate`, which stays
-  as a cheap tag for netlists without recognizable biases.
+  devices of a cascode mirror) are not emitted. Both full and candidate pairs
+  now use `mos.is_differential_input_pair`: each device has exactly one nonempty
+  drain/gate/source binding on three distinct nets; polarity and source agree;
+  gates, drains and cross gate-to-opposite-drain connections remain distinct.
+  Neither rule constrains bulk equality, consistent with Eq. 13. The candidate
+  leaves current-feed evidence unresolved; it does not relax valid input geometry.
+  Both rules reject a common source on any declared supply rail, including when
+  a recognized current bias happens to drain into that rail. This additional
+  guard is not an explicit term of Eq. 13. No rail identity is guessed from
+  names, and a nonrail external current input remains eligible. A circuit's
+  intended comparator use does not exclude its input pair. See the
+  shared-predicate correction (local record: `../evaluation/PAIR-CONTRACT-2026-10-04.md`) and
+  its earlier rail-candidate correction (local record: `../evaluation/RAIL-CANDIDATES-2026-10-04.md`).
 - **Non-inverting transconductance (Eq. 20-22).** `tcs` (one pair or one
   cascode pair with no gate connection to any other pair), `tcc` (two
   simple pairs, opposite doping, both gates connected), `tccmfb` (two
@@ -94,7 +118,9 @@ python scripts/generate_decomposition_dependencies.py --check
   sharing a device with the transconductance are excluded; without that
   guard the Section 4.6 false stacks (tail plus input device) would be
   recognized as loads.  Rail-connected load parts require declared
-  supplies.
+  supplies. Stacks containing other automatically supported input devices are
+  also excluded; independently fed input pairs sharing outputs must not become
+  each other's loads.
 - **Analog inverter (Eq. 18).** Two all-normal-transistor stacks of
   opposite doping joined at their drains, each source on the
   doping-matching declared rail, with no gate-gate, gate-drain, or
@@ -102,8 +128,8 @@ python scripts/generate_decomposition_dependencies.py --check
   also excludes the gate-coupled digital CMOS inverter (that stays the
   legacy `cmos_inverter` tag).  Recognized last within the structure pass, as
   Algorithm 1 line 19 prescribes; stacks sharing a device with an Eq. 13
-  differential pair are skipped, implementing the Section 4.6
-  false-stack suppression that avoids false inverters.
+  differential pair or automatically supported `differential_input` are skipped,
+  extending the Section 4.6 false-stack suppression to externally fed inputs.
 - **Current-output stage bias (Eq. 28/29).** The Eq.-19-maximal current
   biases whose drains sit on a transconductance source, one `stage_bias`
   tag per transconductance.
@@ -126,6 +152,10 @@ python scripts/generate_decomposition_dependencies.py --check
   their stage biases are level-3 kinds emitted by the stage pass, which
   declares `completes=(3, 4)` -- matching the paper, which recognizes
   HL3-4 in one algorithm because of that bidirectional dependency.
+  A serial stage must be device-disjoint from its selected driver and all
+  contributing ancestors. The symmetric branch carries both its first-stage
+  and known-stage ancestry. This prevents a folded load or earlier stage from
+  being counted again as a later stage.
 - **Circuit bias (Eq. 37).** One `circuit_bias` tag collecting the
   voltage and current biases claimed by no amplification stage (nor, in
   line with the follower extension, by a `source_follower_stage`).  Its
@@ -155,10 +185,155 @@ python scripts/generate_decomposition_dependencies.py --check
   the bias -- a rail-connected transistor alone is never a follower.  The
   underlying bias-plus-follower Eq. 9 stack remains tagged; the stack is
   the structure, the stage is its function.
+- **Shared-source cross-coupled pair (extension, not a paper rule).** Two HL1
+  normal transistors of equal known polarity, with the same source net and
+  reciprocal gate-to-opposite-drain connections, produce `cross_coupled_pair`
+  at level 2. Roles `branch_1`/`branch_2` follow circuit order; `node_1`/`node_2`
+  are their respective drains, with `common_source` also exposed. The rule
+  requires neither bulk equality nor a recognized bias and is not consumed by
+  amplifier-stage composition. It makes no latching, regeneration or oscillation
+  claim. Split-source arrangements and one-sided coupling are outside this
+  predicate. It may coexist with ordinary input pairs in the same circuit.
+- **Automatic tail-current path (extension, not a paper rule).**
+  `tail_current_path` starts from the normal, same-polarity input geometry of
+  Eq. 13 without requiring a recognized tail bias. It exposes disjoint,
+  same-polarity MOS stacks whose drains meet the common source, directly attached
+  ideal current sources, and the common source itself when it is a declared
+  circuit pin. A common source on a supplied rail is excluded. MOS-stack paths
+  retain distinct return endpoints, including shorter paths at branched nodes.
+  The `input_pair` role always supplies nonempty membership; `feeding_devices`
+  identifies the attached source or stack, and `ordered_devices` preserves
+  stack direction. `common_source` is the current-carrying attachment, `return`
+  the other path endpoint, and `control_i` the MOS gate controls. Each control's
+  `scope` is `port` or `undeclared`; its `connection` is `gate_only` or
+  `connected`. Undeclared does not mean internal, and gate-only does not prove
+  intended bias. Ideal sources retain `positive`/`negative` terminal orientation
+  without interpreting current sign or waveform. Boundary-only paths have no
+  known return or provider. `mechanism` distinguishes `mos_stack`,
+  `ideal_current_source` and `boundary_terminal`; `operation=unresolved` keeps
+  bias, switching and operating conditions open. No manual bias-role input is
+  required. Existing Eq. 13 and stage composition still require their original
+  bias evidence; these tags provide the automatically discovered path separately.
+- **Supported input and stage composition (extension).** `differential_input`
+  emits the normal same-polarity input geometry whenever an automatic
+  `tail_current_path` supports it. The broader input view reuses the paper's
+  cascode, transconductance and load matchers to emit additional
+  `amplification_stage_candidate` tags. Separate input views preserve the Eq. 20
+  gate-exclusion universe for paper recognition. No intermediate paper bias or
+  transconductance tag is invented. A stage candidate requires a supported
+  simple/cascoded/combined input, a load excluding other input units, and
+  disjoint feeding devices. It retains all current endpoints and controls,
+  including boundary paths with no fabricated feed device. Interpretations
+  already covered by a paper stage's transconductance are omitted. Properties
+  `recognition=automatic_current_path` and `operation=unresolved` remain attached;
+  candidates have no paper stage number and do not seed circuit-bias or
+  capacitor recognition. They may occur in clocked comparators or references;
+  operating use is not established.
+- **Later signal paths (extension).** After the paper and automatic differential
+  projections, `signal_paths.resolve_signal_paths` composes rail-return normal
+  signal stacks with supported opposite feed stacks, or passes the signal
+  through a simple diode-reference/output mirror first. Every feed must be
+  covered by contiguous nonoverlapping `current_mirror_branch` segments or qualified
+  `current_mirror_block`/`current_mirror_block_candidate` output branches. A diode-containing
+  feed is permitted; it is not relabelled as an Eq. 18 analog inverter. Concise
+  witness selection prefers fewer segments, then stronger evidence, breaking
+  ties by source occurrence order. Exact tag references and ordered roles remain
+  available. Mirror bridges currently require one reference and one output MOS.
+  Candidate properties are `recognition=direct_signal_path|mirror_signal_path`
+  and `operation=unresolved`. Local component sets contained in an existing
+  stage are omitted; supported differential devices cannot become false signal
+  or feed stacks. A candidate must be reachable from a differential stage over
+  a route with no device reuse or secondary gate directly tied to an upstream
+  output; existing formal stage nodes get the same secondary-control check.
+  All routes are considered, so failure through one parent does not exclude a
+  different admissible parent. Control evidence does not establish independent
+  fixed bias, including when an indirect complementary signal drives a feed.
+  Internal stack branching and time-varying controls are not ruled out.
+  `stage_signal_connection` stores direct device-disjoint producer/consumer
+  attachments, using result-local tag references. One local stage can have
+  several parents; feedback edges remain. Arbitrarily chaining those local
+  edges does not prove a device-disjoint or electrically valid serial chain.
+  These level-4 additions never alter paper tags, stage numbers, circuit bias,
+  or capacitor classifications.
+- **Primitive passive relations (extension).** The structure pass ends with
+  `passives.resolve_passive_paths`, emitting level-2 `series_rc` and
+  `resistive_divider_candidate`. Only nonopaque primitive resistors/capacitors
+  with exactly one `p` and one `n` terminal and distinct, present nets qualify.
+  A series RC has three distinct nets and exactly the resistor/capacitor
+  incidences at its junction; declared ports and rails cannot be internal
+  junctions. Roles `resistor`/`capacitor` and nets
+  `resistor_end`/`capacitor_end`/`junction` preserve the path.
+  A divider candidate has `upper_resistor`/`lower_resistor` roles and
+  `input`/`tap`/`return` nets. Input and tap are nonrail; return is declared vss.
+  Additional resistor-typed tap branches exclude this two-resistor form.
+  Other loads or a declared tap port are permitted: `tap_loading` records
+  `none`, `mos_gate_only` or `other`, and `tap_scope` records `port` or
+  `undeclared`. `none` describes local incidence, not unknown external loading.
+  Both kinds retain `operation=unresolved`; component values, divider ratio,
+  compensation intent and opaque wrapper interiors are not inferred.
+- **Output and feedback relations (extension).** After stage/signal-path
+  composition, `regulators.resolve_output_relations` emits level-4 evidence.
+  `driven_rail_mos` requires a normal PMOS source or NMOS drain on declared vdd,
+  a distinct nonrail output, and a nonrail gate driven by an output of a stage
+  that does not own the transistor. This is a neutral connection, including
+  when the transistor also belongs to another recognized stage.
+  `pass_device_candidate` and `regulator_loop_candidate` additionally require
+  the output to reach one of two distinct differential-root input nets by
+  literal wire identity or a recognized two-resistor divider. The other input
+  is retained with `reference_role=comparison_input`; no reference generator
+  or target voltage is identified, and that input may be rail-connected.
+  `signal_paths.stage_routes` rechecks the entire root-to-driver route using
+  referenced stage membership and signal bindings. Each downstream stage has
+  one distinct signal input; stages/devices cannot repeat, proposed pass and
+  feedback devices are reserved, and secondary gates directly driven by
+  upstream outputs are rejected. Local attachment edges alone are insufficient.
+  Direct feedback returns require amplifier-path drain/source incidence on
+  declared vss (`return_basis=amplifier_rail_incidence`); divided returns follow
+  the lower resistor (`divider_connection`). Tap loading/scope is copied into
+  the loop evidence. Primitive capacitors, resistors and current sources directly
+  between output and return appear as context roles outside the owned loop
+  members; their names do not establish load intent. Operation, feedback sign,
+  application, reference behavior, regulation and stability remain unresolved.
+- **Interstage series RC context (extension).** A `series_rc` whose external
+  endpoints bind two device-disjoint stage outputs can become a level-4
+  `compensation_network_candidate` when a complete route between those stages
+  passes the same route checks. The candidate owns the RC devices and retains
+  the primitive tag, endpoint-stage references and route evidence. It does not
+  relabel the path as a paper `compensation_capacitor`, infer pole/zero
+  cancellation or establish stability. These output relations preserve the
+  paper stage, bias and capacitor projections. The
+  output-relations report (local record: `../evaluation/OUTPUT-RELATIONS-2026-10-04.md`)
+  records the adopted slice and its 118-case structural evaluation.
+- **Control and unresolved-device context (extension).** After composition,
+  `context.resolve_control_context` appends level-4 evidence without changing
+  prior tags or route checks. `stage_control_context` groups stage member gates
+  outside declared signal inputs, retaining diode/internal-output connections,
+  neighboring incidence and port/rail scope. `control_rail_connection` records
+  complete MOS drain/source connections between those nets and declared rails,
+  with literal gate and terminal orientation. `unresolved_device_context`
+  preserves unsupported cells and unresolved primitives; supported model-mapped
+  MOS wrappers are excluded. Stage association requires shared represented
+  nonrail incidence, while empty interfaces remain unlocated circuit evidence.
+  None of these tags asserts fixed bias, digital control, conduction or shutdown.
+  Measurement options carry context separately from their originating evidence
+  and net bindings; context alone creates no option. This is a deliberate
+  post-recognition extension, not another paper block-composition predicate.
 - **Section 4.6 false stacks (partial).** `suppress_false_stacks` removes
   stacks whose internal net is the common source of a
   `differential_pair_candidate` and that include one of the pair's devices
   (tail-plus-input false stacks, the paper's Fig. 8/10b case).
+
+The parallel continuation (local record: `../evaluation/PARALLEL-2026-10-04.md`) also adds
+deliberate extensions outside these paper predicates:
+
+- [Primitive resistor loads and resistor-mediated inputs](resistive-recognition.md),
+  including mixed-load stage candidates with explicit complete-output coverage.
+- [Local feedback, passive input/capacitor attachments, complementary channels
+  and CMOS signal cycles](feedback-switching.md), retaining topology without
+  averaging, phase, loop-sign or oscillation claims.
+- [Bounded combinational logic and HDL](logic-recognition.md), under explicit
+  binary switch assumptions or exact library authority. The local Boolean
+  relation is a separate abstraction from the paper's analog inverter.
 
 ## Conventions
 
@@ -167,7 +342,9 @@ python scripts/generate_decomposition_dependencies.py --check
   `ordered_devices[0]` provides the stack `source` net, the last member the
   stack `drain` net.
 - **Drain/source orientation is assumed canonical.** The engine never swaps
-  or infers drain/source (or bulk) roles.
+  or infers drain/source (or bulk) roles. The separate digital ideal-switch
+  abstraction traverses channels in either direction; it does not rewrite
+  canonical terminal identities or change analog rule orientation.
 - **Tags overlap and are not a partition.** One device is typically a
   `normal_transistor`, a one-device `transistor_stack`, and possibly part of
   larger stacks, mirrors, or pair candidates at the same time. Sub-chains of
@@ -180,7 +357,7 @@ python scripts/generate_decomposition_dependencies.py --check
 - The former `diode_connected_mos` tag kind was replaced by
   `diode_transistor` (no alias is kept); the new predicate additionally
   excludes drain-source-shorted devices per Eq. 8.  The former grouped
-  `simple_current_mirror` kind was replaced by pairwise `current_mirror`
+  `simple_current_mirror` kind was replaced by pairwise `current_mirror_block`
   tags built from resolved biases.
 - **Supply nets are declared, never inferred.**
   `decompose(circuit, vdd_nets=..., vss_nets=...)` stores the rails on the
@@ -197,11 +374,14 @@ python scripts/generate_decomposition_dependencies.py --check
   Eq. 7/8, completes level 1); pass 2 `structure` (7.2) runs the
   monotone structural rules (stacks, candidates), then Algorithm 1
   (biases, mirrors), then the Eq. 13-17 pairs, the source follower, and
-  the Eq. 18 inverters, and closes level 2 with the Eq. 19 deletion;
+  the Eq. 18 inverters, the Eq. 19 deletion, independent mirror-connectivity
+  projection and primitive passive relations before closing level 2;
   pass 3 `stages` (7.3) runs Algorithm 2 and completes levels 3 AND 4
   together, because tcinv (Eq. 23) and its stage bias (Eq. 27/28) are
   mutually dependent with the amplification stages -- emitting level-3
-  kinds there is the declared `completes=(3, 4)` contract.
+  kinds there is the declared `completes=(3, 4)` contract. Automatic differential
+  candidates, local signal paths and output/feedback/compensation relations also
+  complete in this pass after the paper composition.
   **Membership/annotation contract:** a level's set membership is final
   once its completing pass ends (Eq. 19 runs inside pass 2, before
   completion); later passes may only enrich existing tags with
@@ -225,8 +405,8 @@ python scripts/generate_decomposition_dependencies.py --check
 ## Exact versus candidate names
 
 - Exact per the paper: `normal_transistor`, `diode_transistor`,
-  `transistor_stack` (Eq. 7/8/9 as above); `voltage_bias`, `current_bias`,
-  and `current_mirror` to the fidelity of the paper's own Algorithm 1
+  `transistor_stack` (Eq. 7/8/9 as above); `voltage_bias`, `current_mirror_branch`,
+  and `current_mirror_block` to the fidelity of the paper's own Algorithm 1
   (with the documented Eq. 10/11 approximations the paper itself makes);
   `differential_pair`, `gate_connected_couple`,
   `cascode_differential_pair` (Eq. 13-17); `analog_inverter` (Eq. 18);
@@ -239,8 +419,18 @@ python scripts/generate_decomposition_dependencies.py --check
 - Extensions with no paper counterpart: `source_follower` (the
   common-drain transistor itself, `function=voltage_buffer`), the
   `output_type=voltage` stage bias produced with it, and
-  `source_follower_stage`.  `transconductance` remains exclusively the
-  paper's types.
+  `source_follower_stage`; also `cross_coupled_pair` with its shared-source
+  reciprocal-connectivity predicate, and `tail_current_path` with automatic
+  path/interface evidence; `differential_input` exposes automatically supported
+  input geometry. `current_mirror_block_candidate` and `amplification_stage_candidate`
+  retain their weaker recognition basis explicitly. `transconductance` remains exclusively the
+  paper's types. `stage_signal_connection` is local connectivity evidence, not
+  an ordering or gain claim. `series_rc` and `driven_rail_mos` are neutral
+  connectivity tags; `resistive_divider_candidate`, `pass_device_candidate`,
+  `regulator_loop_candidate` and `compensation_network_candidate` retain their
+  bounded, conditional interpretation and unresolved operation.
+  The three context kinds above describe incidence and missing representation;
+  their stage references do not assign ownership of external devices.
 - Stack `structural_variant` labels are composition-only, derived from the
   bottom-to-top `member_classes` (`nt`/`dt`) sequence: `single_normal`,
   `single_diode`, `all_normal`, `diode_pair` (the paper's dip), `all_diode`,

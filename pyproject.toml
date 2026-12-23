@@ -9,6 +9,9 @@ description = "Functional MOS block recognition over canonical SPICE circuits."
 requires-python = ">=3.10"
 dependencies = ["spice-canonical>=0.1.0"]
 
+[project.scripts]
+netlist-read = "netlist_decomposition.reading_cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

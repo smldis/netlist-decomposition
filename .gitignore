@@ -5,3 +5,6 @@ __pycache__/
 docs/_build/
 .venv/
 .pytest_cache/
+# Local corpora, research reports, downloaded sources and generated evidence.
+/evaluation/
+*.ovnote
