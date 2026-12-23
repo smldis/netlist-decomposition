@@ -1,0 +1,72 @@
+schema_version = 1
+name = "Authored independent-contact examples; not a foundry qualification"
+
+[[devices]]
+identity = "core_n"
+variant = "three_terminal"
+kind = "mos"
+polarity = "n"
+family = "cmos"
+pins = ["D", "G", "S"]
+roles = ["drain", "gate", "source"]
+provenance = "Authored D/G/S interface; absent body defaults to source by user convention"
+
+[[devices]]
+identity = "core_n"
+variant = "independent_body_wells"
+kind = "mos"
+polarity = "n"
+family = "cmos"
+pins = ["D", "G", "S", "B", "PW", "NW", "SUB"]
+roles = ["drain", "gate", "source", "body", "pwell", "nwell", "substrate"]
+provenance = "Authored independent B/PW/NW/substrate contacts; no well voltages asserted"
+
+[[devices]]
+identity = "power_n"
+variant = "thermal_isolated"
+kind = "mos"
+polarity = "n"
+family = "dmos"
+channel_behavior = "oriented"
+pins = ["D", "G", "S", "PW", "NW", "SUB", "TJ", "TC"]
+roles = ["drain", "gate", "source", "pwell", "nwell", "substrate", "thermal_junction", "thermal_case"]
+provenance = "Authored oriented DMOS interface; absent B=S independently of PW/NW; not an electrical model"
+
+[[devices.voltage_limits]]
+positive_role = "drain"
+negative_role = "source"
+minimum = "0"
+maximum = "20"
+basis = "Authored demonstration bound only; not a foundry or vendor rating"
+
+[[devices.voltage_limits]]
+positive_role = "body"
+negative_role = "substrate"
+minimum = "-0.3"
+maximum = "20"
+basis = "Authored demonstration region bound; retained against literal contacts"
+
+[[devices]]
+identity = "isolated_resistor"
+variant = "regions"
+kind = "resistor"
+pins = ["A", "Z", "PW", "NW", "SUB"]
+roles = ["positive", "negative", "pwell", "nwell", "substrate"]
+provenance = "Authored resistor with independent ancillary contacts"
+
+[[devices]]
+identity = "isolated_capacitor"
+variant = "regions"
+kind = "capacitor"
+pins = ["A", "Z", "PW", "NW", "SUB"]
+roles = ["positive", "negative", "pwell", "nwell", "substrate"]
+provenance = "Authored capacitor with independent ancillary contacts"
+
+[[devices]]
+identity = "isolated_npn"
+variant = "regions"
+kind = "bjt"
+polarity = "npn"
+pins = ["C", "B", "E", "PW", "NW", "SUB"]
+roles = ["collector", "base", "emitter", "pwell", "nwell", "substrate"]
+provenance = "Authored NPN with independent ancillary contacts"

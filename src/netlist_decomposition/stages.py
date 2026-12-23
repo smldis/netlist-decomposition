@@ -1,14 +1,15 @@
-"""The stage composition pass (Algorithm 2): completes tagging sets 3 and 4.
+"""Stage composition algorithms, scheduled within the stages phase.
 
 Implements Abel et al. (2021) Section 7.3 on top of the pass-2 tags
 produced by ``netlist_decomposition.bias`` (Algorithm 1) and
 ``netlist_decomposition.hl2``.  The level-3 kinds (transconductance,
 load, stage bias, follower stage) and the level-4 kinds (amplification
-stage, circuit bias, capacitors) are recognized in this one pass because
+stage, circuit bias, capacitors) are recognized in one core pass because
 the inverting transconductance (Eq. 23) and its stage bias (Eq. 27/28)
 are mutually dependent with the amplification stages and resolvable only
-inside the stage loop -- the pass declares ``completes=(3, 4)``, so
-emitting level-3 kinds here is the contract, not a level violation.
+inside the stage loop. Extended composition follows in separate passes;
+the end of the stages phase declares ``completes=(3, 4)``. Taxonomy and
+execution order remain separate.
 
 Level-3 recognition:
 
@@ -68,13 +69,22 @@ Level-4 recognition:
 The amplification-stage tags carry ``stage_index`` (1 for non-inverting
 first stages, n for the nth stage of a chain) and ``stage_class``
 (``as``/``ac``/``acmfb``/``aninv``/``ainvc``/``ainvv``).
+
+The automatic-current-path extension uses the same cascode, transconductance
+and load matchers with a broader supported-input view. It emits additional
+``amplification_stage_candidate`` tags with explicit paths and unresolved
+operation. They do not acquire paper stage numbers, claim bias devices, or
+seed the paper stage/circuit-bias/capacitor recursion. Serial paper stages
+must be disjoint from their selected driver and contributing ancestor stages.
+After these projections, ``signal_paths`` adds local mirror-mediated/direct
+candidates and signal connections without feeding them into paper composition.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from netlist_decomposition import hl2, mos
+from netlist_decomposition import context, hl2, mos, regulators, resistive, signal_paths
 from netlist_decomposition.bias import _stack_views
 from netlist_decomposition.engine import (
     BlockCandidate,
@@ -92,18 +102,31 @@ _NONINVERTING = frozenset({"tcs", "tcc", "tccmfb"})
 
 
 def resolve_stage_blocks(graph: CircuitGraph, blocks: BlockIndex) -> None:
-    """Run Algorithm 2: complete the level-3 and level-4 tagging sets."""
+    """Compatibility composition of the now individually scheduled stage steps."""
+
+    resolve_stage_core(graph, blocks)
+    resolve_supported_stages(graph, blocks)
+    signal_paths.resolve_signal_paths(graph, blocks)
+    resolve_stage_resistor_attachments(graph, blocks)
+    regulators.resolve_output_relations(graph, blocks)
+    context.resolve_control_context(graph, blocks)
+
+
+def resolve_stage_core(graph: CircuitGraph, blocks: BlockIndex) -> None:
+    """Keep Algorithm 2's mutually dependent HL3/HL4 recognition together."""
 
     pairs = hl2.pair_views(blocks)
     units = hl2.unit_views(blocks, pairs)
     transconductances = _transconductances(blocks, pairs, units)
     stacks = _stack_views(graph, blocks)
     # Pass 2 closed with the Eq. 19 deletion, so these are already maximal.
-    current_biases = blocks.of_kind("current_bias")
+    current_mirror_branches = blocks.of_kind("current_mirror_branch")
+    supported_pairs = hl2.pair_views(blocks, "differential_input")
+    other_inputs = frozenset().union(*(pair.members for pair in supported_pairs))
     for tc in transconductances:
-        _load(graph, blocks, stacks, tc)
-        _stage_bias(blocks, current_biases, tc)
-    _follower_stages(graph, blocks, current_biases)
+        _load(graph, blocks, stacks, tc, other_inputs)
+        _stage_bias(blocks, current_mirror_branches, tc)
+    _follower_stages(graph, blocks, current_mirror_branches)
 
     stages: list[_Stage] = []
     _noninverting_stages(blocks, stages)
@@ -112,20 +135,36 @@ def resolve_stage_blocks(graph: CircuitGraph, blocks: BlockIndex) -> None:
     _capacitors(graph, blocks, stages)
 
 
+def resolve_supported_stages(graph: CircuitGraph, blocks: BlockIndex) -> None:
+    """Compose automatic-current-path and resistor-loaded stage candidates."""
+    stacks = _stack_views(graph, blocks)
+    _supported_stages(graph, blocks, stacks)
+    _resistor_supported_stages(graph, blocks, stacks)
+
+
+def resolve_stage_resistor_attachments(graph: CircuitGraph, blocks: BlockIndex) -> None:
+    """Retain literal resistor attachments to recognized stage interfaces."""
+    _stage_resistor_attachments(blocks)
+
+
 @dataclass(frozen=True)
 class _Transconductance:
     tc_type: str
     units: tuple[_Unit, ...]
     members: frozenset[str]
+    parallel_inputs: bool = False
 
 
 def _transconductances(
-    blocks: BlockIndex, pairs: tuple[_Pair, ...], units: tuple[_Unit, ...]
+    blocks: BlockIndex, pairs: tuple[_Pair, ...], units: tuple[_Unit, ...], *, emit_tags: bool = True
 ) -> tuple[_Transconductance, ...]:
     found = []
 
     def emit(tc_type: str, *tc_units: _Unit) -> None:
         members = frozenset().union(*(unit.members for unit in tc_units))
+        found.append(_Transconductance(tc_type=tc_type, units=tc_units, members=members))
+        if not emit_tags:
+            return
         nets = []
         for index, unit in enumerate(tc_units):
             offset = 2 * index
@@ -156,9 +195,6 @@ def _transconductances(
             ),
             rule=_RULE_HL3,
         )
-        found.append(
-            _Transconductance(tc_type=tc_type, units=tc_units, members=members)
-        )
 
     # Eq. 20: a single pair with no gate connection to any other pair.
     for unit in units:
@@ -188,52 +224,269 @@ def _transconductances(
     return tuple(found)
 
 
+def _candidate_transconductances(blocks, pairs, units):
+    """Retain independent same-polarity units sharing both input nets.
+
+    Eq. 20 still governs the paper projection. Its pair-isolation condition
+    cannot establish absence of a broader stage: two disjoint units can use
+    the same excitation while retaining distinct source feeds and outputs.
+    """
+    found = list(_transconductances(blocks, pairs, units, emit_tags=False))
+    represented = {unit for tc in found for unit in tc.units}
+    for unit in units:
+        if unit in represented:
+            continue
+        peers = tuple(other for other in units if other != unit
+                      and not other.members & unit.members
+                      and other.pair.doping == unit.pair.doping
+                      and other.pair.source != unit.pair.source
+                      and set(other.pair.gates) == set(unit.pair.gates))
+        if peers:
+            found.append(_Transconductance("tcs", (unit,), unit.members, True))
+    return tuple(found)
+
+
 def _load(
     graph: CircuitGraph,
     blocks: BlockIndex,
     stacks,
     tc: _Transconductance,
+    excluded_inputs: frozenset[str] = frozenset(),
 ) -> None:
     """Algorithm 3 for one non-inverting transconductance."""
+
+    candidate = _load_match(graph, stacks, tc, excluded_inputs)
+    if candidate:
+        blocks.add(candidate, rule=_RULE_HL3)
+
+
+def _load_match(graph: CircuitGraph, stacks, tc: _Transconductance,
+                excluded_inputs: frozenset[str] = frozenset()) -> BlockCandidate | None:
+    """Shared geometric load matcher; another input unit cannot be a load."""
 
     out_nets = tuple(dict.fromkeys(out for unit in tc.units for out in unit.outs))
     rails = {"n": graph.vss_nets, "p": graph.vdd_nets}
     parts: dict[str, set[str]] = {"n": set(), "p": set()}
     for stack in stacks:
-        if stack.drain not in out_nets or stack.members & tc.members:
+        if stack.drain not in out_nets or stack.members & (tc.members | excluded_inputs):
             continue
         if stack.source in rails[stack.doping] or stack.source in out_nets:
             parts[stack.doping].update(stack.members)
     if not (parts["n"] or parts["p"]):
         return
-    blocks.add(
-        BlockCandidate(
-            kind="load",
-            members=frozenset(parts["n"] | parts["p"]),
-            roles=(
-                ("part_nmos", tuple(sorted(parts["n"]))),
-                ("part_pmos", tuple(sorted(parts["p"]))),
-                ("transconductance", tuple(sorted(tc.members))),
-            ),
-            nets=tuple(
-                (f"out_{index + 1}", net) for index, net in enumerate(out_nets)
-            ),
-            properties=(("recognition", "algorithm_3"),),
+    return BlockCandidate(
+        kind="load",
+        members=frozenset(parts["n"] | parts["p"]),
+        roles=(
+            ("part_nmos", tuple(sorted(parts["n"]))),
+            ("part_pmos", tuple(sorted(parts["p"]))),
+            ("transconductance", tuple(sorted(tc.members))),
         ),
-        rule=_RULE_HL3,
+        nets=tuple(
+            (f"out_{index + 1}", net) for index, net in enumerate(out_nets)
+        ),
+        properties=(("recognition", "algorithm_3"),),
     )
+
+
+def _supported_stages(graph: CircuitGraph, blocks: BlockIndex, stacks) -> None:
+    """Additional stage interpretations from automatically traced current paths.
+
+    The broader input view goes through the shared geometry/TC/load matchers.
+    It never changes the Eq. 20 pair universe or seeds paper stage recursion.
+    """
+    pairs = hl2.pair_views(blocks, "differential_input")
+    units = hl2.supported_units(graph, blocks, pairs)
+    all_inputs = frozenset().union(*(unit.members for unit in units))
+    formal = {frozenset(tag.devices_for("transconductance"))
+              for tag in blocks.of_kind("amplification_stage")}
+    paths = blocks.of_kind("tail_current_path")
+    for tc in _candidate_transconductances(blocks, pairs, units):
+        if tc.members in formal:
+            continue
+        load = _load_match(graph, stacks, tc, all_inputs)
+        if load is None:
+            continue
+        supporting = tuple(path for path in paths
+                           if any(path.devices_for("input_pair") == unit.pair.names for unit in tc.units))
+        # Every unit came from a supported differential_input; retain ALL paths,
+        # including boundary-only paths and shorter branched endpoints.
+        feeding = frozenset(n for path in supporting for n in path.devices_for("feeding_devices"))
+        if feeding & (tc.members | load.members):
+            continue
+        nets = [(f"in_{i + 1}", net) for i, net in enumerate(
+            net for unit in tc.units for net in unit.pair.gates)]
+        nets += [(f"out_{i + 1}", net) for i, net in enumerate(
+            dict.fromkeys(net for unit in tc.units for net in unit.outs))]
+        properties = [("tc_type", tc.tc_type), ("recognition", "automatic_current_path"),
+                      ("operation", "unresolved")]
+        if tc.parallel_inputs:
+            properties.append(("input_relation", "independent_parallel_same_polarity_units"))
+        for i, path in enumerate(supporting, 1):
+            nets.append((f"current_input_{i}", path.net_for("common_source")))
+            for key, net in path.nets:
+                if key != "common_source":
+                    nets.append((f"control_{i}_{key[8:]}" if key.startswith("control_")
+                                 else f"path_{i}_{key}", net))
+            for key, value in path.properties:
+                if key == "mechanism" or key.startswith("control_"):
+                    properties.append((f"path_{i}_{key}", value))
+        roles = (("transconductance", tuple(sorted(tc.members))),
+                 ("inputs", tuple(n for u in tc.units for n in u.pair.names)),
+                 ("cascode_devices", tuple(n for u in tc.units for n in (u.couple or ()))),
+                 ("load", tuple(sorted(load.members))),
+                 ("feeding_devices", tuple(sorted(feeding))))
+        blocks.add(BlockCandidate(
+            kind="amplification_stage_candidate", members=tc.members | load.members | feeding,
+            roles=roles, nets=tuple(nets), properties=tuple(properties),
+        ), rule="Stage composition from automatic current paths")
+
+
+def _resistor_supported_stages(graph: CircuitGraph, blocks: BlockIndex, stacks) -> None:
+    """Additional load composition, requiring a witness for every output.
+
+    At least one resistor must terminate on the opposite rail for its input
+    polarity. Other outputs may have MOS loads under Algorithm 3 geometry.
+    Parallel resistors and shared MOS load members stay explicit per output;
+    neither values nor exclusive ownership are inferred. Formal Algorithm 3
+    tags and the earlier automatic-path projection are unchanged.
+    """
+    resistors = blocks.of_kind("rail_connected_resistor")
+    if not resistors:
+        return
+    pairs = hl2.pair_views(blocks, "differential_input")
+    units = hl2.supported_units(graph, blocks, pairs)
+    all_inputs = frozenset().union(*(unit.members for unit in units))
+    paths = blocks.of_kind("tail_current_path")
+    rails = {"n": graph.vss_nets, "p": graph.vdd_nets}
+    for tc in _candidate_transconductances(blocks, pairs, units):
+        supporting = tuple(path for path in paths
+                           if any(path.devices_for("input_pair") == unit.pair.names for unit in tc.units)
+                           and _complete_feed_path(graph, path))
+        if any(not any(path.devices_for("input_pair") == unit.pair.names for path in supporting)
+               for unit in tc.units):
+            continue
+        feeding = frozenset(name for path in supporting for name in path.devices_for("feeding_devices"))
+        if feeding & tc.members:
+            continue
+        outputs = tuple(dict.fromkeys(net for unit in tc.units for net in unit.outs))
+        if set(outputs) & graph.supply_nets:
+            continue
+        # Complementary units may share outputs. A resistor supplies a literal
+        # rail load for a branch of the appropriate polarity, not both at once.
+        required_rails = {output: {"high" if unit.pair.doping == "n" else "return"
+                                  for unit in tc.units if output in unit.outs}
+                          for output in outputs}
+        resistor_witnesses = {
+            output: tuple(tag for tag in resistors if tag.net_for("terminal") == output
+                          and dict(tag.properties)["rail_kind"] in required_rails[output])
+            for output in outputs}
+        if not any(resistor_witnesses.values()):
+            continue
+        mos_witnesses = {
+            output: tuple(stack for stack in stacks
+                          if stack.drain == output and not stack.members & (tc.members | all_inputs | feeding)
+                          and (stack.source in rails[stack.doping] or stack.source in outputs)
+                          and all(resistive.complete_mos_terminals(graph.devices[name]) is not None
+                                  for name in stack.names))
+            for output in outputs}
+        if any(not resistor_witnesses[output] and not mos_witnesses[output] for output in outputs):
+            continue
+        resistor_members = frozenset(name for tags in resistor_witnesses.values()
+                                     for tag in tags for name in tag.members)
+        mos_members = frozenset(name for views in mos_witnesses.values()
+                               for stack in views for name in stack.members)
+        load_members = resistor_members | mos_members
+        nets = [(f"in_{i + 1}", net) for i, net in enumerate(
+            net for unit in tc.units for net in unit.pair.gates)]
+        nets += [(f"out_{i + 1}", net) for i, net in enumerate(outputs)]
+        properties = [("tc_type", tc.tc_type), ("recognition", "automatic_current_path_resistor_load"),
+                      ("load_composition", "mixed_mos_resistor" if mos_members else "resistor"),
+                      ("load_coverage", "every_output"), ("operation", "unresolved")]
+        if tc.parallel_inputs:
+            properties.append(("input_relation", "independent_parallel_same_polarity_units"))
+        roles = [("transconductance", tuple(sorted(tc.members))),
+                 ("inputs", tuple(name for unit in tc.units for name in unit.pair.names)),
+                 ("cascode_devices", tuple(name for unit in tc.units for name in (unit.couple or ()))),
+                 ("load", tuple(sorted(load_members))), ("resistor_load", tuple(sorted(resistor_members))),
+                 ("mos_load", tuple(sorted(mos_members))), ("feeding_devices", tuple(sorted(feeding)))]
+        for i, output in enumerate(outputs, 1):
+            per_output = frozenset(name for tag in resistor_witnesses[output] for name in tag.members)
+            per_output |= frozenset(name for stack in mos_witnesses[output] for name in stack.members)
+            roles.append((f"load_out_{i}", tuple(sorted(per_output))))
+            for j, tag in enumerate(resistor_witnesses[output], 1):
+                properties.append((f"load_{i}_resistor_{j}_tag", tag.id))
+        for i, path in enumerate(supporting, 1):
+            properties.append((f"current_path_{i}_tag", path.id))
+            nets.append((f"current_input_{i}", path.net_for("common_source")))
+            for key, net in path.nets:
+                if key != "common_source":
+                    nets.append((f"control_{i}_{key[8:]}" if key.startswith("control_")
+                                 else f"path_{i}_{key}", net))
+            for key, value in path.properties:
+                if key == "mechanism" or key.startswith("control_"):
+                    properties.append((f"path_{i}_{key}", value))
+        blocks.add(BlockCandidate(
+            "amplification_stage_candidate", tc.members | feeding | load_members,
+            tuple(roles), tuple(nets), tuple(properties)),
+            rule="Complete resistor/MOS output-load composition")
+
+
+def _stage_resistor_attachments(blocks: BlockIndex) -> None:
+    """Neutral resistor incidence beside all stages, including existing MOS loads.
+
+    An attachment does not extend stage ownership or establish suitable loading.
+    A return-rail resistor on an NMOS stage therefore remains visible even when
+    it cannot satisfy the opposite-rail resistor-stage predicate.
+    """
+    resistors = blocks.of_kind("rail_connected_resistor")
+    for stage in (*blocks.of_kind("amplification_stage"),
+                  *blocks.of_kind("amplification_stage_candidate")):
+        for role, output in stage.nets:
+            if not role.startswith("out_"):
+                continue
+            for resistor in resistors:
+                if resistor.net_for("terminal") != output:
+                    continue
+                blocks.add(BlockCandidate(
+                    "stage_resistor_attachment", resistor.members,
+                    (("resistor", resistor.devices_for("resistor")),),
+                    (("output", output), ("rail", resistor.net_for("rail"))),
+                    (("stage_tag", stage.id), ("resistor_tag", resistor.id),
+                     ("output_role", role), ("operation", "unresolved"))),
+                    rule="Literal stage-output resistor attachment")
+
+
+def _complete_feed_path(graph: CircuitGraph, path: BlockTag) -> bool:
+    """Do not promote malformed legacy feed evidence into a new load stage."""
+    mechanism = dict(path.properties).get("mechanism")
+    devices = tuple(graph.devices[name] for name in path.devices_for("feeding_devices"))
+    if mechanism == "boundary_terminal":
+        return not devices and path.net_for("common_source") in graph.circuit.pins
+    if mechanism == "mos_stack":
+        return bool(devices) and all(
+            (pins := resistive.complete_mos_terminals(device)) is not None and pins["d"] != pins["s"]
+            for device in devices)
+    if mechanism == "ideal_current_source":
+        if len(devices) != 1:
+            return False
+        device = devices[0]
+        pins = {connection.pin: connection.net for connection in device.connections}
+        return (device.type == "isource" and device.black_box is None and len(device.connections) == 2
+                and set(pins) == {"p", "n"} and all(pins.values()) and pins["p"] != pins["n"])
+    return False
 
 
 def _stage_bias(
     blocks: BlockIndex,
-    current_biases: tuple[BlockTag, ...],
+    current_mirror_branches: tuple[BlockTag, ...],
     tc: _Transconductance,
 ) -> None:
     """Eq. 28/29: current biases driving the transconductance sources."""
 
     sources = {unit.pair.source for unit in tc.units}
     feeding = tuple(
-        tag for tag in current_biases if tag.net_for("drain") in sources
+        tag for tag in current_mirror_branches if tag.net_for("drain") in sources
     )
     if not feeding:
         return
@@ -244,7 +497,7 @@ def _stage_bias(
             members=members,
             roles=(
                 (
-                    "current_biases",
+                    "current_mirror_branches",
                     tuple(
                         name
                         for tag in feeding
@@ -259,7 +512,7 @@ def _stage_bias(
             ),
             properties=(
                 ("output_type", "current"),
-                ("current_bias_count", str(len(feeding))),
+                ("current_mirror_branch_count", str(len(feeding))),
                 ("mos_type", _bias_doping(feeding)),
             ),
         ),
@@ -275,13 +528,13 @@ def _bias_doping(feeding: tuple[BlockTag, ...]) -> str:
 def _follower_stages(
     graph: CircuitGraph,
     blocks: BlockIndex,
-    current_biases: tuple[BlockTag, ...],
+    current_mirror_branches: tuple[BlockTag, ...],
 ) -> None:
     """Voltage-output stage bias and stage for each pass-2 source follower."""
 
     for follower in blocks.of_kind("source_follower"):
         device = graph.devices[follower.devices_for("devices")[0]]
-        feeding = hl2.follower_biases(graph, current_biases, device)
+        feeding = hl2.follower_biases(graph, current_mirror_branches, device)
         if not feeding:
             continue
         output = follower.net_for("output") or ""
@@ -296,13 +549,13 @@ def _follower_stages(
                 kind="stage_bias",
                 members=bias_members,
                 roles=(
-                    ("current_biases", bias_devices),
+                    ("current_mirror_branches", bias_devices),
                     ("source_follower", (device.name,)),
                 ),
                 nets=(("output_1", output),),
                 properties=(
                     ("output_type", "voltage"),
-                    ("current_bias_count", str(len(feeding))),
+                    ("current_mirror_branch_count", str(len(feeding))),
                     ("mos_type", _bias_doping(feeding)),
                 ),
             ),
@@ -314,7 +567,7 @@ def _follower_stages(
                 members=frozenset({device.name}) | bias_members,
                 roles=(
                     ("follower", (device.name,)),
-                    ("current_biases", bias_devices),
+                    ("current_mirror_branches", bias_devices),
                 ),
                 nets=(
                     ("input", follower.net_for("input") or ""),
@@ -337,6 +590,7 @@ class _Stage:
     outs: tuple[str, ...]
     load_parts: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
     bias_gates: tuple[str, ...] = ()
+    ancestor_members: frozenset[str] = frozenset()
 
 
 def _prop(tag: BlockTag, name: str) -> str:
@@ -437,9 +691,9 @@ def _inverting_stages(
 ) -> None:
     """Alg. 2 lines 8-26: the inverting-stage loop over the analog inverters."""
 
-    current_biases = {
+    current_mirror_branches = {
         tag.devices_for("ordered_devices"): tag
-        for tag in blocks.of_kind("current_bias")
+        for tag in blocks.of_kind("current_mirror_branch")
     }
     consumed: set[frozenset[str]] = set()
     changed = True
@@ -455,9 +709,10 @@ def _inverting_stages(
                 tc_names = inverter.devices_for(tc_role)
                 gate = graph.pin_net(graph.devices[tc_names[0]], "g") or ""
                 driver = next(
-                    (stage for stage in stages if gate in stage.outs), None
+                    (stage for stage in stages if gate in stage.outs
+                     and not inverter.members & (stage.members | stage.ancestor_members)), None
                 )
-                bias = current_biases.get(inverter.devices_for(bias_role))
+                bias = current_mirror_branches.get(inverter.devices_for(bias_role))
                 if driver is None or bias is None:
                     continue
                 _emit_inverting_stage(
@@ -469,6 +724,7 @@ def _inverting_stages(
                     output=inverter.net_for("output") or "",
                     bias=bias,
                     index=driver.index + 1,
+                    ancestor_members=driver.members | driver.ancestor_members,
                 )
                 consumed.add(inverter.members)
                 changed = True
@@ -486,6 +742,7 @@ def _emit_inverting_stage(
     output: str,
     bias: BlockTag,
     index: int,
+    ancestor_members: frozenset[str] = frozenset(),
 ) -> None:
     """Emit tcinv (Eq. 23), its Eq. 28 stage bias, and the ainvc stage."""
 
@@ -510,13 +767,13 @@ def _emit_inverting_stage(
             kind="stage_bias",
             members=bias.members,
             roles=(
-                ("current_biases", bias.devices_for("ordered_devices")),
+                ("current_mirror_branches", bias.devices_for("ordered_devices")),
                 ("transconductance", tc_key),
             ),
             nets=(("output_1", output),),
             properties=(
                 ("output_type", "current"),
-                ("current_bias_count", "1"),
+                ("current_mirror_branch_count", "1"),
                 ("mos_type", _prop(bias, "mos_type")),
             ),
         ),
@@ -550,6 +807,7 @@ def _emit_inverting_stage(
                 graph.pin_net(graph.devices[name], "g") or ""
                 for name in bias.devices_for("ordered_devices")
             ),
+            ancestor_members=ancestor_members,
         )
     )
 
@@ -628,6 +886,8 @@ def _symmetric_stage(
                     vb_names=vb_names,
                     vb_gates=vb_gates,
                     index=first.index + 1,
+                    ancestor_members=(first.members | first.ancestor_members
+                                      | known.members | known.ancestor_members),
                 )
                 return True
     return False
@@ -642,6 +902,7 @@ def _emit_symmetric_stage(
     vb_names: tuple[str, ...],
     vb_gates: tuple[str, ...],
     index: int,
+    ancestor_members: frozenset[str],
 ) -> None:
     gate = stack.gates[0] or ""
     output = stack.drain
@@ -700,6 +961,7 @@ def _emit_symmetric_stage(
             stage_class="ainvv",
             members=members,
             outs=(output,),
+            ancestor_members=ancestor_members,
         )
     )
 
@@ -713,7 +975,7 @@ def _circuit_bias(blocks: BlockIndex, stages: list[_Stage]) -> None:
     )
     remaining = [
         tag
-        for kind in ("voltage_bias", "current_bias")
+        for kind in ("voltage_bias", "current_mirror_branch")
         for tag in blocks.of_kind(kind)
         if not (tag.members & claimed)
     ]
@@ -734,7 +996,7 @@ def _circuit_bias(blocks: BlockIndex, stages: list[_Stage]) -> None:
             members=frozenset().union(*(tag.members for tag in remaining)),
             roles=(
                 ("voltage_biases", devices_of("voltage_bias")),
-                ("current_biases", devices_of("current_bias")),
+                ("current_mirror_branches", devices_of("current_mirror_branch")),
             ),
             properties=(("output_type", "voltage"),),
         ),

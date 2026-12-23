@@ -49,6 +49,55 @@ def pin_net(device: Device, pin: str) -> str | None:
     return None
 
 
+def is_differential_input_pair(
+    first: Device, second: Device, *, supply_nets: frozenset[str] = frozenset()
+) -> bool:
+    """Shared input geometry for weak, current-fed and strict pair recognition.
+
+    Each device needs unambiguous, nonempty, distinct drain/gate/source nets.
+    Their known polarities and sources match; input/output nets stay distinct
+    without cross gate/drain coupling. A declared rail cannot be the shared
+    current-input node. Body connections do not determine this geometry, and
+    the caller separately establishes current-feed or recognized-bias evidence.
+    """
+    return not differential_input_issues(first, second, supply_nets=supply_nets)
+
+
+def differential_input_issues(
+    first: Device, second: Device, *, supply_nets: frozenset[str] = frozenset()
+) -> tuple[str, ...]:
+    """The actual shared pair predicate's failed conditions, as stable codes."""
+    issues = []
+    if not same_polarity(first, second):
+        issues.append("known_equal_polarity_required")
+    terminals = []
+    for index, device in enumerate((first, second), 1):
+        pins = {}
+        for pin in ("d", "g", "s"):
+            bindings = [connection.net for connection in device.connections
+                        if connection.pin == pin]
+            if len(bindings) != 1 or not bindings[0]:
+                issues.append(f"input_{index}_{pin}_binding_incomplete")
+            else:
+                pins[pin] = bindings[0]
+        terminals.append(pins)
+    if any(len(pins) != 3 for pins in terminals):
+        return tuple(issues)
+    for index, pins in enumerate(terminals, 1):
+        if len(set(pins.values())) != 3:
+            issues.append(f"input_{index}_self_connection")
+    left, right = terminals
+    if left["s"] != right["s"]:
+        issues.append("shared_source_required")
+    if {left["s"], right["s"]} & supply_nets:
+        issues.append("source_is_declared_supply")
+    if left["d"] == right["d"]:
+        issues.append("distinct_drains_required")
+    if not decoupled((first, second)):
+        issues.append("gate_or_cross_gate_drain_coupling")
+    return tuple(issues)
+
+
 def decoupled(devices: tuple[Device, ...], *, sources: bool = False) -> bool:
     """True when no two devices share a gate-gate or gate-drain connection.
 

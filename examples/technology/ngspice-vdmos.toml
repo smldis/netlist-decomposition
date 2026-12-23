@@ -1,0 +1,24 @@
+schema_version = 1
+name = "Pinned ngspice VDMOS example model interfaces"
+
+[[devices]]
+identity = "IRFP240"
+variant = "thermal"
+kind = "mos"
+polarity = "n"
+family = "dmos"
+channel_behavior = "oriented"
+pins = ["d", "g", "s", "tj", "tc"]
+roles = ["drain", "gate", "source", "thermal_junction", "thermal_case"]
+provenance = "Explicit .model IRFP240 VDMOS nchan and MQ1 thermal interface in https://raw.githubusercontent.com/imr/ngspice/a80f6e3e95d51534905b1f23410a951802666656/examples/vdmos/100W.sp ; oriented topology authority, not operating-point qualification"
+
+[[devices]]
+identity = "IRFP9240"
+variant = "thermal"
+kind = "mos"
+polarity = "p"
+family = "dmos"
+channel_behavior = "oriented"
+pins = ["d", "g", "s", "tj", "tc"]
+roles = ["drain", "gate", "source", "thermal_junction", "thermal_case"]
+provenance = "Explicit .model IRFP9240 VDMOS pchan and MQ2 thermal interface in https://raw.githubusercontent.com/imr/ngspice/a80f6e3e95d51534905b1f23410a951802666656/examples/vdmos/100W.sp ; oriented topology authority, not operating-point qualification"

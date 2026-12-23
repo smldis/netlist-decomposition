@@ -1,0 +1,33 @@
+schema_version = 1
+name = "GF180 asymmetric LDMOS exact ngspice external interfaces"
+
+# External headers only; no hidden model bodies are required by decomposition.
+# Pinned GlobalFoundries-authored source, Apache-2.0:
+# google/globalfoundries-pdk-libs-gf180mcu_fd_pr
+# revision 9f992d5a9186d1f7820c58f039c484ad35b2edea
+# models/ngspice/smbb000149.ngspice
+# SHA-256 3b0995ba269b6cbc468f34fe977c4d21b0faa2935e02f4b2a5d24f58ea66affe
+# Manual nfet/pfet_10v0_asym spellings are not assumed aliases.
+# Family names do not establish voltage limits, ideal switches or body/well operation.
+
+[[devices]]
+identity = "nmos_10p0_asym"
+variant = "ngspice_dgsb"
+kind = "mos"
+polarity = "n"
+family = "dmos"
+channel_behavior = "oriented"
+pins = ["d", "g", "s", "b"]
+roles = ["drain", "gate", "source", "body"]
+provenance = "GlobalFoundries primitive library revision 9f992d5a9186d1f7820c58f039c484ad35b2edea, models/ngspice/smbb000149.ngspice line316: .subckt nmos_10p0_asym d g s b; https://github.com/google/globalfoundries-pdk-libs-gf180mcu_fd_pr/blob/9f992d5a9186d1f7820c58f039c484ad35b2edea/models/ngspice/smbb000149.ngspice#L316"
+
+[[devices]]
+identity = "pmos_10p0_asym"
+variant = "ngspice_dgsb"
+kind = "mos"
+polarity = "p"
+family = "dmos"
+channel_behavior = "oriented"
+pins = ["d", "g", "s", "b"]
+roles = ["drain", "gate", "source", "body"]
+provenance = "GlobalFoundries primitive library revision 9f992d5a9186d1f7820c58f039c484ad35b2edea, models/ngspice/smbb000149.ngspice line447: .subckt pmos_10p0_asym d g s b; https://github.com/google/globalfoundries-pdk-libs-gf180mcu_fd_pr/blob/9f992d5a9186d1f7820c58f039c484ad35b2edea/models/ngspice/smbb000149.ngspice#L447"
